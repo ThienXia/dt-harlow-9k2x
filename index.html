@@ -233,6 +233,53 @@
   }
   #newGameBtn.confirm small { color: #ffe9c9; }
 
+  /* Phase 13: quest objective pill + Mara dialogue */
+  #objective {
+    left: 50%; transform: translateX(-50%);
+    top: max(10px, env(safe-area-inset-top, 0px));
+    padding: 7px 14px; border-radius: 999px; display: none;
+    font-size: 12.5px; font-weight: 750; color: #ffe9c9;
+    border-color: rgba(255, 209, 102, .65); text-align: center;
+    max-width: min(520px, 62vw); z-index: 8;
+  }
+  #objective b { color: #ffd166; }
+  #dialogue {
+    position: fixed; z-index: 10; left: 50%; transform: translateX(-50%);
+    bottom: calc(216px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    width: min(430px, 94vw); padding: 12px;
+    display: flex; gap: 12px; align-items: flex-start;
+    background: rgba(24, 30, 38, .93); border: 1px solid rgba(255, 209, 102, .55);
+    border-radius: 16px; box-shadow: 0 14px 40px rgba(10, 14, 20, .55);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  #dialogue[hidden] { display: none; }
+  #dlgPortrait { width: 76px; height: 92px; flex: none; border-radius: 12px;
+    border: 1px solid rgba(255,240,214,.35); background: #33413c; }
+  #dlgMain { flex: 1; min-width: 0; }
+  #dlgName { font-size: 14px; font-weight: 850; color: #ffd166; letter-spacing: .02em; }
+  #dlgName small { color: #bfe3c8; font-weight: 700; margin-left: 6px; }
+  #dlgText { margin-top: 3px; font-size: 13.5px; line-height: 1.45; color: #fff7ea; }
+  #dlgChoices { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+  #dlgChoices button {
+    min-height: 42px; padding: 7px 13px; border-radius: 999px; cursor: pointer;
+    border: 1px solid rgba(255, 209, 102, .6); background: rgba(255, 240, 214, .09);
+    color: #ffe9c9; font-size: 13px; font-weight: 800; line-height: 1.2;
+  }
+  #dlgChoices button.primary { background: #e4572e; border-color: #ffb59d; color: #fff7ea; }
+  #dlgChoices button:disabled { opacity: .45; cursor: default; }
+  #dlgClose {
+    width: 36px; height: 36px; flex: none; padding: 0; border-radius: 50%; cursor: pointer;
+    border: 1px solid rgba(255, 240, 214, .35); background: rgba(255, 240, 214, .1);
+    color: #fff7ea; font-size: 17px; line-height: 1;
+  }
+  @media (max-width: 640px) {
+    #objective { max-width: 46vw; font-size: 11px; padding: 6px 10px;
+      top: calc(max(10px, env(safe-area-inset-top, 0px)) + 52px); }
+    #dialogue { bottom: calc(202px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); }
+    #dlgPortrait { width: 62px; height: 76px; }
+    #dlgText { font-size: 12.5px; }
+  }
+
   /* cue + toast stack above the dock/menu — never on top of each other */
   #cue {
     z-index: 8; left: 50%; transform: translateX(-50%);
@@ -566,6 +613,16 @@
 </div>
 
 <div class="chip" id="partyHud" aria-label="Co-op party"></div>
+<div class="chip" id="objective" role="status" aria-label="Quest objective"></div>
+<div id="dialogue" hidden role="dialog" aria-label="Talking with Mara">
+  <canvas id="dlgPortrait" width="152" height="184" aria-hidden="true"></canvas>
+  <div id="dlgMain">
+    <div id="dlgName">Mara<small>Hoang Family Farm</small></div>
+    <div id="dlgText"></div>
+    <div id="dlgChoices"></div>
+  </div>
+  <button id="dlgClose" type="button" aria-label="Close dialogue">×</button>
+</div>
 
 <div id="mapStack">
   <canvas id="minimap" width="372" height="260" role="button" tabindex="0" aria-label="Town map — tap to enlarge"></canvas>
@@ -1006,6 +1063,21 @@
     xp: 0, hunger: 78, petCd: 0, feedCd: 0, whineCd: 0, hungryToastAt: -99,
     atkCd: 0, lungeT: 0, lungeTarget: null, lungeHitDone: true
   };
+
+  /* Phase 13 state, declared early so save/load (mid-file) can
+     restore it; Mara's model + behaviour build further down.
+     QUEST.stage: 0 unmet · 1 clear barn yard (kills/5) ·
+     2 fetch 3 bandages · 3 reward claimed (co-op hand-off) · 4 done */
+  var QUEST = { stage: 0, kills: 0, met: false };
+  var MARA = {
+    x: 2, z: -42.35, angle: Math.PI, phase: 0, group: null, parts: null,
+    mode: "stand", dwell: 14, waypoints: [], stuckT: 0, speedNow: 0,
+    netX: 2, netZ: -42.35, netAngle: Math.PI, fleeHold: 0,
+    dogToastDone: false, heartCd: 0, talkFace: null
+  };
+  var SNARES = [];        /* placed snare traps {x,z,angle,state,timer,group,rabbit} */
+  var savedSnares = null; /* restored once the snare builder exists */
+  var dialogueOpen = false;
 
   /* ---------------- ground, road, sidewalks ---------------- */
   var world = new THREE.Group(); scene.add(world);
@@ -4024,8 +4096,10 @@
     rbox(player, 0.64, 0.78, 0.4, jacket, 0, 1.26, 0, 0.13);
     box(player, 0.66, 0.14, 0.42, mat(0x17605e, 0.85), 0, 0.92, 0);
     box(player, 0.1, 0.6, 0.03, mat(0xf2b544, 0.7), 0, 1.3, 0.21);   // zip stripe
-    rbox(player, 0.52, 0.66, 0.26, mat(0xe4572e, 0.8), 0, 1.28, -0.34, 0.09); // backpack
-    rbox(player, 0.38, 0.3, 0.1, mat(0xf2b544, 0.8), 0, 1.14, -0.5, 0.04);
+    var defaultPack = new THREE.Group(); player.add(defaultPack);
+    limbs.defaultPack = defaultPack;
+    rbox(defaultPack, 0.52, 0.66, 0.26, mat(0xe4572e, 0.8), 0, 1.28, -0.34, 0.09); // backpack
+    rbox(defaultPack, 0.38, 0.3, 0.1, mat(0xf2b544, 0.8), 0, 1.14, -0.5, 0.04);
     cyl(player, 0.09, 0.1, 0.16, skin, 0, 1.72, 0, 10);
     ball(player, 0.27, skin, 0, 1.98, 0);
     ball(player, 0.045, mat(0x2b2118, 0.5), -0.1, 2.02, 0.24);
@@ -4283,6 +4357,15 @@
     if (limbs.bow) limbs.bow.visible = !driving && equippedWeapon === "bow";
     if (limbs.quiver) limbs.quiver.visible =
       !driving && typeof INV !== "undefined" && INV.accessory === "quiver";
+    /* Phase 13 worn gear, visible on the body */
+    var inv = typeof INV !== "undefined" ? INV : null;
+    if (limbs.defaultPack)
+      limbs.defaultPack.visible = !inv || !inv.bag;
+    if (limbs.duffle) limbs.duffle.visible = !!inv && inv.bag === "duffleBag";
+    if (limbs.tactical) limbs.tactical.visible = !!inv && inv.bag === "tacticalBag";
+    if (limbs.armor) limbs.armor.visible = !!inv && inv.armor === "paddedArmor";
+    if (limbs.snareHip) limbs.snareHip.visible = !!inv && inv.accessory === "snareTrap";
+    if (limbs.trowelHip) limbs.trowelHip.visible = !!inv && inv.accessory === "trowel";
   }
 
   /* ================================================================
@@ -4462,6 +4545,75 @@
     });
     quiver.visible = false;
   })();
+  /* Phase 13 worn-gear models: duffle / tactical bag on the back
+     (replacing the default pack), padded armor over the torso,
+     snare + trowel riding the hip. syncWeaponVisual toggles them. */
+  (function buildWornGear() {
+    /* duffle: olive sausage bag slung diagonally across the back */
+    var duffle = new THREE.Group();
+    duffle.position.set(0, 1.3, -0.42); duffle.rotation.z = 0.5;
+    player.add(duffle); limbs.duffle = duffle;
+    var duffleBody = cyl(duffle, 0.24, 0.24, 0.86, mat(0x5d6b3a, 0.92), 0, 0, 0, 14);
+    duffleBody.rotation.z = Math.PI / 2;
+    [-0.43, 0.43].forEach(function (lx) {
+      ball(duffle, 0.24, mat(0x4e5c30, 0.92), lx, 0, 0, 0.55, 1, 1);
+    });
+    [-0.22, 0.22].forEach(function (lx) {
+      var strap = cyl(duffle, 0.255, 0.255, 0.07, mat(0x3c4654, 0.85), lx, 0, 0, 14);
+      strap.rotation.z = Math.PI / 2; strap.castShadow = false;
+    });
+    box(duffle, 0.3, 0.05, 0.05, mat(0x8a6a4a, 0.85), 0, 0.26, 0).castShadow = false;
+    duffle.visible = false;
+
+    /* tactical: bigger dark-green pack, pouches, straps, patch */
+    var tactical = new THREE.Group();
+    tactical.position.set(0, 1.3, -0.4); player.add(tactical);
+    limbs.tactical = tactical;
+    rbox(tactical, 0.6, 0.82, 0.34, mat(0x3d4a2e, 0.92), 0, 0, 0, 0.09);
+    rbox(tactical, 0.5, 0.34, 0.14, mat(0x4e5c38, 0.92), 0, -0.18, -0.22, 0.05);
+    [-0.19, 0.19].forEach(function (lx) {
+      rbox(tactical, 0.15, 0.3, 0.12, mat(0x55663c, 0.92), lx, 0.24, -0.2, 0.04);
+      box(tactical, 0.09, 0.7, 0.03, mat(0x2e3822, 0.9), lx, 0.05, -0.19).castShadow = false;
+    });
+    box(tactical, 0.22, 0.13, 0.03, mat(0xf2b544, 0.8), 0, 0.3, -0.19).castShadow = false;
+    var roll = cyl(tactical, 0.13, 0.13, 0.58, mat(0x6b7a4a, 0.95), 0, 0.5, 0, 12);
+    roll.rotation.z = Math.PI / 2;
+    tactical.visible = false;
+
+    /* padded armor: quilted jacket shell over the torso + shoulders */
+    var armor = new THREE.Group(); player.add(armor); limbs.armor = armor;
+    var padMat = mat(0x7a5a3a, 0.95), padDark = mat(0x64482c, 0.95);
+    rbox(armor, 0.72, 0.82, 0.5, padMat, 0, 1.26, 0, 0.16);
+    [0.98, 1.18, 1.38, 1.56].forEach(function (ly) {
+      box(armor, 0.74, 0.045, 0.52, padDark, 0, ly, 0).castShadow = false;
+    });
+    [-0.42, 0.42].forEach(function (lx) {
+      ball(armor, 0.17, padMat, lx, 1.58, 0, 1, 0.8, 1);
+    });
+    box(armor, 0.12, 0.62, 0.04, mat(0x4a3a2c, 0.9), 0, 1.28, 0.26).castShadow = false;
+    box(armor, 0.74, 0.12, 0.52, mat(0x4a3a2c, 0.9), 0, 0.9, 0).castShadow = false;
+    armor.visible = false;
+
+    /* snare coil + trowel on the left hip */
+    var snareHip = new THREE.Group();
+    snareHip.position.set(0.42, 0.98, -0.05); snareHip.rotation.y = 0.4;
+    player.add(snareHip); limbs.snareHip = snareHip;
+    [0, 0.07].forEach(function (dy) {
+      var coil = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.028, 8, 20),
+        mat(0x8a9299, 0.4, 0.8));
+      coil.position.y = dy; coil.rotation.x = Math.PI / 2 - 0.35;
+      coil.castShadow = true; snareHip.add(coil);
+    });
+    snareHip.visible = false;
+    var trowelHip = new THREE.Group();
+    trowelHip.position.set(0.42, 1.02, 0.08); trowelHip.rotation.z = 0.25;
+    player.add(trowelHip); limbs.trowelHip = trowelHip;
+    cyl(trowelHip, 0.035, 0.04, 0.24, mat(0x9a6a44, 0.85), 0, 0.05, 0, 8);
+    var blade = box(trowelHip, 0.13, 0.3, 0.03, mat(0xb9bec2, 0.35, 0.85), 0, -0.24, 0);
+    blade.rotation.x = 0.12;
+    trowelHip.visible = false;
+  })();
+
   /* the beam: spotlight for real light, translucent cones so you
      can see the lit cone of view, small point light for near glow */
   var flashSpot = new THREE.SpotLight(0xffe2b0, 0, 27, 0.47, 0.55, 1.35);
@@ -4571,9 +4723,9 @@
      shells, arrows, metal and springs stack in slots. One
      two-handed weapon (shotgun OR bow) can be carried, equipped
      slot-free; swapping means storing it in a crafted wooden
-     storage box (15 slots). Duffle/tactical bags, quiver, snare
-     trap and trowel are defined and equippable now, but nothing
-     spawns them yet (hunting/farming come later).
+     storage box (15 slots). Phase 13: duffle (+3) / tactical (+5)
+     bags, quiver, padded armor, snare trap and trowel all spawn as
+     logical loot and show on the body when worn.
      INV.slots is the source of truth; G.logs/planks/ammo/shells/
      arrows/metal/springs are synced counts for the older systems.
      ================================================================ */
@@ -4592,8 +4744,8 @@
     shotgun:     { name: "Pump shotgun",  short: "SHOTGUN", stack: 1, weapon: "shotgun" },
     bow:         { name: "Bow",           short: "BOW",     stack: 1, weapon: "bow" },
     pistol:      { name: "Pistol",        short: "PISTOL",  stack: 1, weapon: "pistol" },
-    duffleBag:   { name: "Duffle bag",    short: "DUFFLE",  stack: 1, slot: "bag", bonus: 5 },
-    tacticalBag: { name: "Tactical bag",  short: "TACTICAL", stack: 1, slot: "bag", bonus: 10 },
+    duffleBag:   { name: "Duffle bag",    short: "DUFFLE",  stack: 1, slot: "bag", bonus: 3 },
+    tacticalBag: { name: "Tactical bag",  short: "TACTICAL", stack: 1, slot: "bag", bonus: 5 },
     paddedArmor: { name: "Padded armor",  short: "ARMOR",   stack: 1, slot: "armor" },
     quiver:      { name: "Quiver",        short: "QUIVER",  stack: 1, slot: "accessory" },
     snareTrap:   { name: "Snare trap",    short: "SNARE",   stack: 1, slot: "accessory" },
@@ -4909,8 +5061,9 @@
     toast(def.name + " equipped" +
       (kind === "bag" ? " — " + invCapacity() + " bag slots"
        : item.id === "quiver" ? " — arrows ride in the quiver (max " + QUIVER_CAP + "), no slot used"
-       : item.id === "snareTrap" ? " — for hunting, when that arrives"
-       : item.id === "trowel" ? " — for farming, when that arrives" : ""));
+       : item.id === "paddedArmor" ? " — bites hurt 25% less, bleeding is half as likely"
+       : item.id === "snareTrap" ? " — open your bag and tap Place snare on grass"
+       : item.id === "trowel" ? " — farming prep, riding your hip" : ""));
     updateHUD();
     return true;
   }
@@ -5982,9 +6135,9 @@
     else if (item.id === "quiver") extra = "Equip in the accessory slot: arrows ride in the quiver (max " + QUIVER_CAP + ") and use no bag slot.";
     else if (item.id === "duffleBag") extra = "Equip in the bag slot: +" + def.bonus + " bag slots.";
     else if (item.id === "tacticalBag") extra = "Equip in the bag slot: +" + def.bonus + " bag slots.";
-    else if (item.id === "snareTrap") extra = "Accessory. For hunting, when that arrives.";
-    else if (item.id === "trowel") extra = "Accessory. For farming, when that arrives.";
-    else if (item.id === "paddedArmor") extra = "Armor slot. Protection comes with harder zombies, later.";
+    else if (item.id === "snareTrap") extra = "Accessory. Tap Place snare (bag) to set it on grass — it catches a rabbit for raw meat. Walk up to a set snare to recover it, or to collect the catch.";
+    else if (item.id === "trowel") extra = "Accessory. Farming prep — Mara at the farm would approve. Crops come later.";
+    else if (item.id === "paddedArmor") extra = "Armor slot: zombie bites deal 25% less damage and bleeding is half as likely.";
     else if (item.id === "gasCan") extra = "Holds " + GAS_CAN_CAP + " fuel (a tank is 100). By any vehicle, the steering-wheel menu siphons fuel into it or pours it into the tank — locked or not. Fill it free at the Maple Gas pumps. Currently " + Math.round(item.fuel || 0) + "/" + GAS_CAN_CAP + ".";
     else if (item.id === "metal") extra = "From dismantled vehicles. 3 metal crafts a lockpick; metal also repairs vehicle condition (steering-wheel menu).";
     else if (item.id === "springs") extra = "From Mechanic Lv5 dismantling. A spring unlocks a major vehicle repair when condition is under 35%.";
@@ -6212,12 +6365,22 @@
             if (equipItemAt(sel.index)) invUI.sel = null;
             renderInvPanel(true);
           }, "primary", !!drivingCar));
+        if (item.id === "snareTrap") invActionsEl.appendChild(
+          actionButton("Place snare", function () {
+            if (placeSnareHere(sel.index)) { invUI.sel = null; closeInvPanel(); }
+            else renderInvPanel(true);
+          }, "", !!drivingCar));
       } else if (sel && sel.type === "equip" && INV[sel.kind]) {
         invInfoEl.textContent = itemInfoText(makeItem(INV[sel.kind], 1));
         invActionsEl.appendChild(actionButton("Unequip", function () {
           if (unequipSlot(sel.kind)) invUI.sel = null;
           renderInvPanel(true);
         }, "primary", !!drivingCar));
+        if (INV[sel.kind] === "snareTrap") invActionsEl.appendChild(
+          actionButton("Place snare", function () {
+            if (placeSnareHere(-1)) { invUI.sel = null; closeInvPanel(); }
+            else renderInvPanel(true);
+          }, "", !!drivingCar));
       }
       /* nothing selected: no info paragraph — the grid speaks for itself */
     }
@@ -6513,7 +6676,14 @@
     try {
       syncCounts();
       var data = {
-        v: 11, day: G.day, mechanicXP: G.mechanicXP,
+        v: 12, day: G.day, mechanicXP: G.mechanicXP,
+        quest: { stage: QUEST.stage, kills: QUEST.kills, met: !!QUEST.met },
+        snares: SNARES.map(function (sn) {
+          return { x: Math.round(sn.x * 10) / 10,
+                   z: Math.round(sn.z * 10) / 10,
+                   angle: Math.round(sn.angle * 100) / 100,
+                   state: sn.state, timer: Math.round(sn.timer) };
+        }),
         seenSpecials: G.seenSpecials,
         perks: G.perks, bleeding: !!G.bleeding, ambVol: G.ambVol,
         trees: trees.map(function (t, i) {
@@ -6727,6 +6897,14 @@
       }
       G.bleeding = !!d.bleeding;
       if (AMBIENCE_LEVELS.indexOf(d.ambVol) >= 0) G.ambVol = d.ambVol;
+      /* Phase 13 quest + snares; older saves start Mara unmet */
+      if (d.quest && typeof d.quest === "object") {
+        QUEST.stage = num(d.quest.stage, 0, 4, 0);
+        if (QUEST.stage === 3) QUEST.stage = 2; /* co-op hand-off never persists */
+        QUEST.kills = num(d.quest.kills, 0, 5, 0);
+        QUEST.met = !!d.quest.met;
+      }
+      if (Array.isArray(d.snares)) savedSnares = d.snares;
       if (Array.isArray(d.trees)) {
         d.trees.slice(0, 400).forEach(function (sv) {
           if (!sv) return;
@@ -6763,7 +6941,12 @@
           ITEMS[d.inv.accessory].slot === "accessory" ? d.inv.accessory : null;
         INV.quiverArrows = INV.accessory === "quiver"
           ? num(d.inv.quiverArrows, 0, QUIVER_CAP, 0) : 0;
-        INV.slots = deserializeSlots(d.inv.slots, invCapacity());
+        /* keep every saved item even if a bag bonus ever shrinks:
+           over-capacity slots compact, nothing is dropped */
+        INV.slots = deserializeSlots(d.inv.slots,
+          Math.max(invCapacity(),
+            Array.isArray(d.inv.slots) ? d.inv.slots.length : 0));
+        setCapacitySlots();
         G.hasBow = !!d.hasBow;
       } else {
         /* ---- migration from a pre-inventory save ---- */
@@ -6874,6 +7057,13 @@
           "you bleed — bandage stops it. Gas cans siphon/pour fuel " +
           "(Maple Gas has one), felled trees regrow over days, and " +
           "ambience lives in the gear menu.";
+      }
+      if ((Number(d.v) || 0) === 11 && !migrationToast) {
+        migrationToast = "Phase 13: gear + first survivor — duffle/tactical bags, " +
+          "quiver, padded armor, snare traps and trowels now spawn where they " +
+          "belong (houses, hardware, clinic, farm). Mara has moved into the " +
+          "farmhouse and tends the farm stand — she has work for you, and " +
+          "Biscuit already adores her.";
       }
       lastSavedJson = raw;
     } catch (e) { /* corrupted/blocked save: start fresh */ }
@@ -8660,6 +8850,24 @@
     z.alive = false; z.deathT = 0;
     z.built.bar.visible = false;
     if (!noCredit) G.kills++;
+    /* Mara's quest: barn-yard kills count whoever lands them —
+       host/solo simulates, so guest kills (noCredit) count here too
+       and reach guests in the snapshot */
+    if (QUEST.stage === 1 && !(COOP && COOP.mode === "guest") &&
+        Math.hypot(z.x - 25, z.z + 46.5) < 28) {
+      QUEST.kills = Math.min(5, QUEST.kills + 1);
+      if (QUEST.kills >= 5) {
+        QUEST.stage = 2;
+        toast("Barn yard clear! Mara will want to hear this — " +
+          "she also needs 3 bandages (clinic, dressers, trunks).");
+        tone(660, 880, 0.14, "sine", 0.07);
+        tone(880, 1174, 0.18, "sine", 0.07, 0.12);
+      } else {
+        toast("Barn yard: " + QUEST.kills + "/5 zombies down for Mara");
+      }
+      updateObjectivePill();
+      saveGame();
+    }
     return true;
   }
   function applyZombieKnock(z, fx, fz, amt) {
@@ -8738,13 +8946,18 @@
 
   /* ---------------- player actions ---------------- */
   var BLEED_CHANCE = 0.22;   /* per bite; Iron Gut halves it */
+  function armorDamageMul() {
+    return INV.armor === "paddedArmor" ? 0.75 : 1;
+  }
   function damagePlayer(n, why) {
     if (G.dead) return;
     if (repairAttempt) cancelRepairAttempt("Repair interrupted — no materials spent");
+    if (why === "bite") n = n * armorDamageMul();
     G.health = Math.max(0, G.health - n);
     G.hurt = 1; G.shake = reducedMotion ? 0 : 0.28;
     if (why === "bite" && !G.bleeding &&
-        Math.random() < BLEED_CHANCE * (hasPerk("ironGut") ? 0.5 : 1)) {
+        Math.random() < BLEED_CHANCE * (hasPerk("ironGut") ? 0.5 : 1) *
+          (INV.armor === "paddedArmor" ? 0.5 : 1)) {
       G.bleeding = true;
       G.bleedT = 0;
       G.bleedToastAt = elapsed;
@@ -8756,7 +8969,9 @@
       G.biteToastAt = elapsed;
       toast(G.bleeding
         ? "Bitten again — still bleeding! Bandage (Q / HEAL)"
-        : "Bitten! Axe it off — Space / AXE");
+        : "Bitten!" + (INV.armor === "paddedArmor"
+            ? " The padded armor took the worst of it." : "") +
+          " Axe it off — Space / AXE");
     }
     tone(95, 48, 0.22, "sawtooth", 0.1);
     updateHUD();
@@ -9312,6 +9527,32 @@
         enabled: true
       });
     }
+    /* Phase 13: Mara + snares */
+    var maraDist = Math.hypot(MARA.x - P.x, MARA.z - P.z);
+    if (maraDist < 3.1 && !dialogueOpen) options.push({
+      kind: "talk", dist: maraDist * 0.85,
+      btn: "TALK",
+      cue: "<b>E / TALK</b> — Mara" +
+        (QUEST.stage === 0 ? " · a survivor at the farm!"
+         : QUEST.stage === 1 ? " · barn yard " + QUEST.kills + "/5"
+         : QUEST.stage === 2 ? " · bring her 3 bandages (have ×" + G.bandages + ")"
+         : ""),
+      enabled: true
+    });
+    var snareNear = nearestSnare(2.9);
+    if (snareNear) options.push(snareNear.state === "caught" ? {
+      kind: "snareCollect", snare: snareNear,
+      dist: Math.hypot(snareNear.x - P.x, snareNear.z - P.z),
+      btn: "COLLECT",
+      cue: "<b>E / COLLECT</b> — snare caught a rabbit! Raw meat ×2",
+      enabled: true
+    } : {
+      kind: "snareRecover", snare: snareNear,
+      dist: Math.hypot(snareNear.x - P.x, snareNear.z - P.z) + 3,
+      btn: "SNARE",
+      cue: "<b>E / SNARE</b> — your set snare · recover it, or leave it hunting",
+      enabled: true
+    });
     var dogDist = Math.hypot(DOG.x - P.x, DOG.z - P.z);
     if (dogDist < 2.5 && !zoneOf(P.x, P.z)) {
       /* PET only exists when it will actually grant XP (petCd ready):
@@ -9373,6 +9614,9 @@
     else if (it.kind === "fillcan") fillGasCanAtPump();
     else if (it.kind === "pet") petDog();
     else if (it.kind === "feed") feedDog();
+    else if (it.kind === "talk") openMaraDialogue();
+    else if (it.kind === "snareCollect") collectSnare(it.snare);
+    else if (it.kind === "snareRecover") recoverSnare(it.snare);
     else boardBarricade();
   }
   var axePointerAt = 0;
@@ -10933,6 +11177,38 @@
           mmX(rp.x), mmY(rp.z) + 2.8);
       });
     }
+    /* Phase 13: snares (wire loops), Mara, quest marker */
+    if (typeof SNARES !== "undefined" && SNARES) {
+      SNARES.forEach(function (sn) {
+        g.strokeStyle = sn.state === "caught" ? "#ffd166" : "rgba(255,247,234,.8)";
+        g.lineWidth = 1.6;
+        g.beginPath(); g.arc(mmX(sn.x), mmY(sn.z), 3.6, 0, Math.PI * 2); g.stroke();
+        if (sn.state === "caught") {
+          g.fillStyle = "#ffd166";
+          g.beginPath(); g.arc(mmX(sn.x), mmY(sn.z), 1.8, 0, Math.PI * 2); g.fill();
+        }
+      });
+    }
+    if (typeof MARA !== "undefined" && MARA) {
+      var qx = QUEST.stage === 1 ? 25 : MARA.x;
+      var qz = QUEST.stage === 1 ? -46.5 : MARA.z;
+      if (QUEST.stage >= 1 && QUEST.stage <= 3) {
+        var pulse = 6 + Math.sin(elapsed * 4) * 1.6;
+        g.strokeStyle = "#ffd166"; g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(mmX(qx), mmY(qz) - pulse); g.lineTo(mmX(qx) + pulse, mmY(qz));
+        g.lineTo(mmX(qx), mmY(qz) + pulse); g.lineTo(mmX(qx) - pulse, mmY(qz));
+        g.closePath(); g.stroke();
+      }
+      g.fillStyle = "#e87aa1";
+      g.strokeStyle = "#fff7ea"; g.lineWidth = 1.6;
+      g.beginPath(); g.arc(mmX(MARA.x), mmY(MARA.z), 5, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      g.fillStyle = "#1c2733";
+      g.font = "800 8px 'Avenir Next',sans-serif";
+      g.textAlign = "center";
+      g.fillText("M", mmX(MARA.x), mmY(MARA.z) + 2.8);
+    }
     /* Biscuit */
     g.fillStyle = "#d9a05e";
     g.beginPath(); g.arc(mmX(DOG.x), mmY(DOG.z), 3.8, 0, Math.PI * 2); g.fill();
@@ -11700,6 +11976,905 @@
       }
     });
   })();
+
+
+  /* ================================================================
+     DEAD TOWN — Phase 13: gear + first survivor
+     Bags/quiver/armor/snare/trowel spawn as logical loot (houses,
+     hardware, garage, clinic, farm) and show on the body. Snares
+     are placeable and catch rabbits for raw meat. Mara lives at
+     the farmhouse, tends the farm stand, flees zombies indoors,
+     and gives the first quest chain: clear 5 zombies near the
+     barn, fetch 3 bandages, earn a tactical bag. Host/solo
+     simulates Mara + quest + snares; guests get them in the
+     snapshot and ask the host for quest/snare actions, so co-op
+     progress is shared. Containers append AFTER every older one
+     so co-op searched-indices and saves keep their meaning.
+     ================================================================ */
+
+  /* ---------- gear loot props + containers ---------- */
+  function gearProp(kind, x, y, z, ry) {
+    var g = new THREE.Group();
+    g.position.set(x, y, z); g.rotation.y = ry || 0; world.add(g);
+    if (kind === "duffleBag") {
+      var body = cyl(g, 0.26, 0.26, 0.95, mat(0x5d6b3a, 0.92), 0, 0.26, 0, 14);
+      body.rotation.z = Math.PI / 2;
+      [-0.48, 0.48].forEach(function (lx) {
+        ball(g, 0.26, mat(0x4e5c30, 0.92), lx, 0.26, 0, 0.55, 1, 1);
+      });
+      [-0.24, 0.24].forEach(function (lx) {
+        var strap = cyl(g, 0.275, 0.275, 0.08, mat(0x3c4654, 0.85), lx, 0.26, 0, 14);
+        strap.rotation.z = Math.PI / 2; strap.castShadow = false;
+      });
+      box(g, 0.34, 0.05, 0.06, mat(0x8a6a4a, 0.85), 0, 0.55, 0).castShadow = false;
+    } else if (kind === "tacticalBag") {
+      rbox(g, 0.62, 0.85, 0.36, mat(0x3d4a2e, 0.92), 0, 0.43, 0, 0.09);
+      rbox(g, 0.5, 0.36, 0.15, mat(0x4e5c38, 0.92), 0, 0.28, 0.24, 0.05);
+      [-0.19, 0.19].forEach(function (lx) {
+        rbox(g, 0.16, 0.3, 0.13, mat(0x55663c, 0.92), lx, 0.68, 0.22, 0.04);
+      });
+      box(g, 0.22, 0.13, 0.03, mat(0xf2b544, 0.8), 0, 0.72, 0.2).castShadow = false;
+      var roll = cyl(g, 0.13, 0.13, 0.6, mat(0x6b7a4a, 0.95), 0, 0.96, 0, 12);
+      roll.rotation.z = Math.PI / 2;
+    } else if (kind === "paddedArmor") {
+      var padMat = mat(0x7a5a3a, 0.95), padDark = mat(0x64482c, 0.95);
+      rbox(g, 0.74, 0.86, 0.42, padMat, 0, 0.55, 0, 0.16);
+      [0.28, 0.48, 0.68, 0.86].forEach(function (ly) {
+        box(g, 0.76, 0.045, 0.44, padDark, 0, ly, 0).castShadow = false;
+      });
+      [-0.44, 0.44].forEach(function (lx) {
+        ball(g, 0.17, padMat, lx, 0.9, 0, 1, 0.8, 1);
+      });
+      box(g, 0.12, 0.66, 0.04, mat(0x4a3a2c, 0.9), 0, 0.56, 0.22).castShadow = false;
+      cyl(g, 0.05, 0.07, 0.18, mat(0x8a6a4a, 0.9), 0, 0.06, 0, 8);
+    } else if (kind === "quiver") {
+      var q = new THREE.Group(); q.rotation.z = 0.32; g.add(q);
+      cyl(q, 0.13, 0.105, 0.82, mat(0x6b4a2c, 0.9), 0, 0.42, 0, 12);
+      cyl(q, 0.135, 0.135, 0.09, mat(0x54382c, 0.9), 0, 0.8, 0, 12);
+      [-0.05, 0.02, 0.07].forEach(function (lx, i) {
+        var a = cyl(q, 0.015, 0.015, 0.6, mat(0xc09a66, 0.85), lx, 1.02, (i - 1) * 0.04, 6);
+        a.castShadow = false;
+        box(q, 0.005, 0.13, 0.15, mat(0xe4572e, 0.8), lx, 1.3, (i - 1) * 0.04).castShadow = false;
+      });
+    } else if (kind === "snareTrap") {
+      [0, 0.09].forEach(function (dy) {
+        var coil = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.03, 8, 22),
+          mat(0x8a9299, 0.4, 0.8));
+        coil.position.y = 0.06 + dy; coil.rotation.x = Math.PI / 2;
+        coil.castShadow = true; g.add(coil);
+      });
+      var stake = cyl(g, 0.03, 0.045, 0.5, mat(0x6b4a3a, 0.9), 0.34, 0.2, 0.1, 8);
+      stake.rotation.z = 0.4;
+    } else if (kind === "trowel") {
+      var tr = new THREE.Group(); tr.rotation.set(-0.5, 0, 0.35); g.add(tr);
+      cyl(tr, 0.04, 0.045, 0.3, mat(0x9a6a44, 0.85), 0, 0.32, 0, 8);
+      var blade = box(tr, 0.16, 0.38, 0.035, mat(0xb9bec2, 0.35, 0.85), 0, 0, 0);
+      blade.rotation.x = 0.1;
+      ball(g, 0.2, mat(0x5a3d26, 1), 0.1, 0.02, 0.12, 1.3, 0.4, 1.1).castShadow = false;
+    }
+    return g;
+  }
+  function gearContainer(kind, x, y, z, ry, name, searchX, searchZ, msg) {
+    gearProp(kind, x, y, z, ry);
+    addContainer({
+      x: searchX, z: searchZ, name: name, markerY: y + 1.55,
+      lid: null, axis: "x", open: 0,
+      loot: function () {
+        var got = lootAdd(kind, 1);
+        return got ? msg
+          : itemDef(kind).name + " — bag full, it stays here. " +
+            "Store gear in a box and come back";
+      }
+    });
+  }
+  /* duffle bags in houses (+3 slots) */
+  gearContainer("duffleBag", 14.35, 0.06, -10.45, 0.4, "Bedroom gym duffle",
+    14.35, -9.8, "Duffle bag — equip it in your bag for +3 slots (8 total), worn across your back");
+  gearContainer("duffleBag", -1.3, 0.06, 18.7, -0.3, "Oak Street house duffle",
+    -1.3, 19.4, "Duffle bag — equip it in your bag for +3 slots (8 total)");
+  gearContainer("duffleBag", -37.4, 0.06, -84.7, 0.9, "Pine Street house duffle",
+    -37.4, -83.9, "Duffle bag — equip it in your bag for +3 slots (8 total)");
+  /* tactical bags at the garage + hardware (+5 slots) */
+  gearContainer("tacticalBag", -15.7, 1.06, -92.35, 0.2, "Garage bench tactical bag",
+    -15.7, -91.25, "Tactical bag — equip it in your bag for +5 slots (10 total), pouches and all");
+  gearContainer("tacticalBag", 23.6, 1.2, -119.6, -0.25, "Hardware counter tactical bag",
+    23.6, -118.6, "Tactical bag — equip it in your bag for +5 slots (10 total)");
+  /* quivers at the farmhouse + hardware (25 arrows, slot-free) */
+  gearContainer("quiver", -23.9, 0.06, -43.45, 0.15, "Farmhouse door quiver",
+    -23.9, -43.1, "Quiver — equip it (accessory slot) and 25 arrows ride slot-free on your back");
+  gearContainer("quiver", 13.9, 1.35, -125.55, 0.5, "Hardware sporting quiver",
+    15.15, -125.4, "Quiver — equip it (accessory slot) and 25 arrows ride slot-free");
+  /* padded armor at the clinic + hardware (-25% bite, half bleeding) */
+  gearContainer("paddedArmor", -30.55, 0.35, 24.25, 0.3, "Clinic padded jacket",
+    -30.45, 23.25, "Padded armor — equip it (armor slot): bites hurt 25% less, bleeding half as likely");
+  gearContainer("paddedArmor", 13.4, 0.06, -119.25, -0.2, "Hardware padded jacket",
+    13.4, -118.45, "Padded armor — equip it (armor slot): bites hurt 25% less, bleeding half as likely");
+  /* snares at the barn bench + hardware */
+  gearContainer("snareTrap", 22.9, 1.06, -51.3, 0.2, "Barn bench snare trap",
+    22.9, -50.3, "Snare trap — open your bag and tap Place snare on grass; it catches rabbits for raw meat");
+  gearContainer("snareTrap", 22.1, 1.35, -125.55, 0.4, "Hardware snare trap",
+    20.85, -125.4, "Snare trap — open your bag and tap Place snare on grass; rabbits beware");
+  /* trowels at the farmhouse porch + hardware garden display */
+  gearContainer("trowel", -28.6, 0.32, -41.05, 0.3, "Farmhouse porch trowel",
+    -28.6, -40.45, "Trowel — farming prep, rides your hip when equipped (accessory slot)");
+  gearContainer("trowel", 18, 0.55, -126.3, -0.4, "Hardware garden trowel",
+    18, -125.45, "Trowel — farming prep, rides your hip when equipped (accessory slot)");
+
+  /* ---------- snare traps ---------- */
+  function snareCatchSeconds(x, z) {
+    var farm = z < -19 && z > -56, park = z > 38;
+    return (farm || park) ? 30 + Math.random() * 30 : 50 + Math.random() * 40;
+  }
+  function buildSnare(x, z, angle, state, timer) {
+    var g = new THREE.Group();
+    g.position.set(x, groundYAt(x, z), z); g.rotation.y = angle || 0;
+    world.add(g);
+    var loop = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.028, 8, 26),
+      mat(0xb9bec2, 0.35, 0.85));
+    loop.position.y = 0.07; loop.rotation.x = Math.PI / 2;
+    loop.castShadow = true; g.add(loop);
+    var loop2 = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.02, 8, 22),
+      mat(0x8a9299, 0.4, 0.8));
+    loop2.position.y = 0.05; loop2.rotation.x = Math.PI / 2;
+    g.add(loop2);
+    var stake = cyl(g, 0.035, 0.05, 0.62, mat(0x6b4a3a, 0.9), 0.62, 0.24, 0.15, 8);
+    stake.rotation.z = 0.45;
+    var line = cyl(g, 0.012, 0.012, 0.55, mat(0xd8dde2, 0.5, 0.6), 0.42, 0.12, 0.08, 5);
+    line.rotation.z = Math.PI / 2 - 0.25; line.castShadow = false;
+    ball(g, 0.13, mat(0xe87a2e, 0.8), -0.12, 0.09, 0.1, 1.4, 0.6, 0.8).castShadow = false; /* bait carrot */
+    /* the rabbit, revealed on a catch */
+    var rabbit = new THREE.Group(); rabbit.position.set(0, 0, 0);
+    rabbit.rotation.y = 0.7; g.add(rabbit);
+    var fur = mat(0xb8a898, 0.95), furLight = mat(0xe8dfca, 0.95);
+    ball(rabbit, 0.3, fur, 0, 0.3, 0, 1, 0.85, 1.25);
+    ball(rabbit, 0.2, fur, 0, 0.48, 0.34);
+    ball(rabbit, 0.09, furLight, 0, 0.42, 0.5, 1, 0.8, 0.7).castShadow = false;
+    ball(rabbit, 0.035, mat(0x2b2118, 0.5), -0.09, 0.54, 0.47).castShadow = false;
+    ball(rabbit, 0.035, mat(0x2b2118, 0.5), 0.09, 0.54, 0.47).castShadow = false;
+    ball(rabbit, 0.045, mat(0xe87aa1, 0.7), 0, 0.46, 0.55).castShadow = false;
+    [-0.09, 0.09].forEach(function (lx) {
+      var ear = ball(rabbit, 0.09, fur, lx, 0.82, 0.28, 0.55, 2.1, 0.8);
+      ear.rotation.x = -0.18;
+      ball(rabbit, 0.05, mat(0xe8a8bc, 0.85), lx, 0.82, 0.33, 0.4, 1.7, 0.5).castShadow = false;
+      ball(rabbit, 0.11, fur, lx * 2.2, 0.12, -0.18, 1, 0.6, 1.5);
+    });
+    ball(rabbit, 0.11, furLight, 0, 0.38, -0.38);
+    rabbit.visible = state === "caught";
+    var sn = {
+      x: x, z: z, angle: angle || 0, state: state || "set",
+      timer: timer == null ? snareCatchSeconds(x, z) : timer,
+      group: g, rabbit: rabbit,
+      bornAt: typeof elapsed !== "undefined" ? elapsed : 0
+    };
+    SNARES.push(sn);
+    return sn;
+  }
+  function removeSnare(sn) {
+    var i = SNARES.indexOf(sn);
+    if (i >= 0) SNARES.splice(i, 1);
+    if (sn.group) world.remove(sn.group);
+  }
+  function nearestSnare(maxD) {
+    var best = null, bestD = maxD || 2.9;
+    SNARES.forEach(function (sn) {
+      var d = Math.hypot(sn.x - P.x, sn.z - P.z);
+      if (d < bestD) { bestD = d; best = sn; }
+    });
+    return best;
+  }
+  function placeSnareHere(slotIndex) {
+    ensureAudio();
+    if (G.dead || drivingCar) return false;
+    var fromEquip = slotIndex < 0;
+    if (fromEquip && INV.accessory !== "snareTrap") return false;
+    if (!fromEquip && (!INV.slots[slotIndex] ||
+        INV.slots[slotIndex].id !== "snareTrap")) return false;
+    if (SNARES.length >= 6) {
+      toast("Six snares set already — recover one before setting another");
+      return false;
+    }
+    var fx = Math.sin(P.angle), fz = Math.cos(P.angle);
+    var x = P.x + fx * 1.55, z = P.z + fz * 1.55;
+    if (zoneOf(P.x, P.z) || zoneOf(x, z)) {
+      toast("Snares belong outdoors — grass, field edge, park");
+      return false;
+    }
+    if (onRoad(x, z)) { toast("Not on the road — rabbits keep to the grass"); return false; }
+    if (Math.hypot(x + 19, z - 44) < 5.5) { toast("Too close to the pond"); return false; }
+    if (isBlocked(x, z, 0.55)) { toast("No clear ground for a snare there — face open grass"); return false; }
+    var crowded = SNARES.some(function (sn) {
+      return Math.hypot(sn.x - x, sn.z - z) < 3;
+    });
+    if (crowded) { toast("Too close to another snare — spread them out"); return false; }
+    if (fromEquip) INV.accessory = null;
+    else INV.slots[slotIndex] = null;
+    syncCounts(); syncWeaponVisual();
+    buildSnare(x, z, P.angle, "set");
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "snare", act: "place", x: x, z: z, angle: P.angle });
+    tone(420, 640, 0.1, "sine", 0.06);
+    toast("Snare set — wire loop, carrot bait. Check back in a bit; " +
+      "a gold loop on the minimap means dinner");
+    updateHUD(); saveGame();
+    return true;
+  }
+  function grantSnareCatch() {
+    var room = FOOD_CAP - foodTotal();
+    var take = Math.min(2, Math.max(0, room));
+    if (take <= 0) {
+      toast("Food pack full (" + FOOD_CAP + "/" + FOOD_CAP +
+        ") — eat something, then collect the rabbit");
+      return 0;
+    }
+    G.rawFood += take;
+    toast("Rabbit! Raw meat ×" + take + " — cook it at a campfire, " +
+      "or Biscuit would love it raw. Snare reset.");
+    tone(620, 880, 0.12, "sine", 0.07);
+    DOG.wag = Math.max(DOG.wag, 2);
+    updateHUD(); saveGame();
+    return take;
+  }
+  function collectSnare(sn) {
+    ensureAudio();
+    if (!sn || sn.state !== "caught" || G.dead || drivingCar) return false;
+    if (FOOD_CAP - foodTotal() <= 0) { grantSnareCatch(); return false; }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "snare", act: "collect", x: sn.x, z: sn.z });
+      return true;   /* host resets it; the ack grants the meat */
+    }
+    sn.state = "set";
+    sn.timer = snareCatchSeconds(sn.x, sn.z);
+    sn.rabbit.visible = false;
+    grantSnareCatch();
+    saveGame();
+    return true;
+  }
+  function recoverSnare(sn) {
+    ensureAudio();
+    if (!sn || G.dead || drivingCar) return false;
+    if (!canAddItem("snareTrap", 1)) { bagFullToast("make room to recover the snare"); return false; }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "snare", act: "recover", x: sn.x, z: sn.z });
+      return true;   /* ack returns the trap to the bag */
+    }
+    removeSnare(sn);
+    addItem("snareTrap", 1);
+    toast("Snare recovered — back in your bag");
+    tone(520, 380, 0.09, "sine", 0.05);
+    updateHUD(); saveGame();
+    return true;
+  }
+  /* host side of guest snare actions */
+  function hostSnareAction(id, g, msg) {
+    var x = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
+    var z = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
+    if (coopGuestDist(g, x, z) > 7) return;
+    if (msg.act === "place") {
+      if (SNARES.length >= 6 || zoneOf(x, z) || onRoad(x, z)) return;
+      if (SNARES.some(function (sn) {
+        return Math.hypot(sn.x - x, sn.z - z) < 1.5;
+      })) return;
+      buildSnare(x, z, coopClamp(msg.angle, -7, 7, 0), "set");
+      toast(g.name + " set a snare");
+      saveGame();
+      return;
+    }
+    var sn = null;
+    SNARES.forEach(function (s2) {
+      if (Math.hypot(s2.x - x, s2.z - z) < 1.6) sn = s2;
+    });
+    if (!sn) return;
+    if (msg.act === "collect" && sn.state === "caught") {
+      sn.state = "set";
+      sn.timer = snareCatchSeconds(sn.x, sn.z);
+      sn.rabbit.visible = false;
+      coopSendTo(id, { t: "snareAck", act: "collect" });
+      toast(g.name + " collected a rabbit from a snare");
+      saveGame();
+    } else if (msg.act === "recover") {
+      removeSnare(sn);
+      coopSendTo(id, { t: "snareAck", act: "recover" });
+      saveGame();
+    }
+  }
+  function guestSnareAck(msg) {
+    if (msg.act === "collect") grantSnareCatch();
+    else if (msg.act === "recover") {
+      if (addItem("snareTrap", 1)) toast("Snare recovered — back in your bag");
+      updateHUD(); saveGame();
+    }
+  }
+  /* guest: reconcile snares from the host snapshot */
+  function coopApplySnares(list) {
+    if (!Array.isArray(list)) return;
+    var matched = [];
+    list.forEach(function (ss) {
+      if (!Array.isArray(ss)) return;
+      var x = coopClamp(ss[0], BOUNDS.minX, BOUNDS.maxX, 0);
+      var z = coopClamp(ss[1], BOUNDS.minZ, BOUNDS.maxZ, 0);
+      var found = null;
+      SNARES.forEach(function (sn) {
+        if (Math.hypot(sn.x - x, sn.z - z) < 1.6) found = sn;
+      });
+      if (!found) found = buildSnare(x, z, 0, ss[2] ? "caught" : "set",
+        coopClamp(ss[3], 0, 300, 60));
+      found.state = ss[2] ? "caught" : "set";
+      found.timer = coopClamp(ss[3], 0, 300, found.timer);
+      found.rabbit.visible = found.state === "caught";
+      matched.push(found);
+    });
+    for (var i = SNARES.length - 1; i >= 0; i--) {
+      if (matched.indexOf(SNARES[i]) < 0 &&
+          elapsed - (SNARES[i].bornAt || 0) > 3)
+        removeSnare(SNARES[i]);
+    }
+  }
+  if (savedSnares) {
+    savedSnares.slice(0, 6).forEach(function (sv) {
+      if (!sv) return;
+      var x = Number(sv.x), z = Number(sv.z);
+      if (!isFinite(x) || !isFinite(z)) return;
+      if (x < BOUNDS.minX || x > BOUNDS.maxX ||
+          z < BOUNDS.minZ || z > BOUNDS.maxZ) return;
+      if (zoneOf(x, z) || onRoad(x, z)) return;
+      buildSnare(x, z, Number(sv.angle) || 0,
+        sv.state === "caught" ? "caught" : "set",
+        Math.max(5, Math.min(300, Number(sv.timer) || 60)));
+    });
+  }
+
+  /* ---------- Mara ---------- */
+  function maraNameplate() {
+    var tex = canvasTex(256, 64, function (g, w, h) {
+      g.fillStyle = "rgba(20,26,34,.78)";
+      g.beginPath();
+      if (g.roundRect) g.roundRect(58, 8, w - 116, h - 16, 22);
+      else g.rect(58, 8, w - 116, h - 16);
+      g.fill();
+      g.strokeStyle = "#e87aa1"; g.lineWidth = 4; g.stroke();
+      g.fillStyle = "#fff7ea";
+      g.font = "800 30px 'Avenir Next','Segoe UI',sans-serif";
+      g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText("Mara", w / 2, h / 2 + 1);
+    });
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false
+    }));
+    sp.scale.set(1.7, 0.43, 1);
+    sp.position.y = 2.72;
+    return sp;
+  }
+  (function buildMara() {
+    var g = new THREE.Group();
+    g.position.set(MARA.x, 0, MARA.z); g.rotation.y = MARA.angle;
+    scene.add(g);
+    MARA.group = g;
+    var cardigan = mat(0xd9a441, 0.92), skirtMat = mat(0x7c2a3e, 0.95),
+        skin = mat(0xc98a5e, 0.65), hairMat = mat(0x2e2118, 0.9),
+        boot = mat(0x4a3626, 0.85);
+    function leg(side) {
+      var pivot = new THREE.Group(); pivot.position.set(0.14 * side, 0.82, 0); g.add(pivot);
+      var limb = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.46, 4, 10),
+        mat(0x5d4a3a, 0.92));
+      limb.position.y = -0.34; limb.castShadow = true; pivot.add(limb);
+      rbox(pivot, 0.17, 0.12, 0.32, boot, 0, -0.76, 0.05, 0.04);
+      return pivot;
+    }
+    function arm(side) {
+      var pivot = new THREE.Group(); pivot.position.set(0.36 * side, 1.5, 0); g.add(pivot);
+      var limb = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.4, 4, 10), cardigan);
+      limb.position.y = -0.28; limb.castShadow = true; pivot.add(limb);
+      ball(pivot, 0.085, skin, 0, -0.58, 0);
+      return pivot;
+    }
+    var legL = leg(1), legR = leg(-1), armL = arm(1), armR = arm(-1);
+    /* skirt + apron over cardigan torso */
+    var skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.52, 0.72, 16, 1, true),
+      skirtMat);
+    skirt.position.y = 0.88; skirt.castShadow = true; g.add(skirt);
+    rbox(g, 0.62, 0.76, 0.4, cardigan, 0, 1.28, 0, 0.14);
+    box(g, 0.44, 0.62, 0.04, mat(0xf3ead6, 0.95), 0, 1.12, 0.21).castShadow = false; /* apron */
+    box(g, 0.46, 0.1, 0.045, mat(0xe87aa1, 0.85), 0, 1.44, 0.21).castShadow = false;
+    /* teal scarf */
+    var scarf = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.075, 10, 20),
+      mat(0x2e8b8b, 0.9));
+    scarf.position.y = 1.66; scarf.rotation.x = Math.PI / 2 - 0.25;
+    scarf.castShadow = true; g.add(scarf);
+    box(g, 0.14, 0.34, 0.04, mat(0x2e8b8b, 0.9), 0.14, 1.42, 0.22).castShadow = false;
+    cyl(g, 0.085, 0.095, 0.16, skin, 0, 1.72, 0, 10);
+    ball(g, 0.26, skin, 0, 1.97, 0);
+    ball(g, 0.04, mat(0x2b2118, 0.5), -0.095, 2.0, 0.23).castShadow = false;
+    ball(g, 0.04, mat(0x2b2118, 0.5), 0.095, 2.0, 0.23).castShadow = false;
+    ball(g, 0.045, mat(0xb87a4e, 0.65), 0, 1.93, 0.26).castShadow = false;
+    ball(g, 0.055, mat(0xe8a8bc, 0.8), -0.16, 1.9, 0.19, 1, 0.7, 0.6).castShadow = false;
+    ball(g, 0.055, mat(0xe8a8bc, 0.8), 0.16, 1.9, 0.19, 1, 0.7, 0.6).castShadow = false;
+    /* hair: cap + bun */
+    var hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.285, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      hairMat);
+    hair.position.set(0, 2.03, -0.03); hair.rotation.x = -0.32;
+    hair.castShadow = true; g.add(hair);
+    ball(g, 0.14, hairMat, 0, 2.22, -0.2);
+    var pin = cyl(g, 0.018, 0.018, 0.3, mat(0xd9b45c, 0.4, 0.7), 0, 2.24, -0.2, 6);
+    pin.rotation.z = Math.PI / 2 - 0.3; pin.castShadow = false;
+    g.add(maraNameplate());
+    MARA.parts = { legL: legL, legR: legR, armL: armL, armR: armR, skirt: skirt };
+  })();
+
+  var MARA_STAND = { x: 2, z: -42.35 };
+  var MARA_PORCH = { x: -28.2, z: -40.8 };
+  var MARA_DOOR = { x: -27, z: -41.9 };
+  var MARA_INSIDE = { x: -27, z: -44.6 };
+  function maraRouteTo(dest) {
+    /* stand <-> porch along the farmyard south edge, clear of the
+       stand crates, tractor and farm pickup */
+    if (dest === "stand")
+      return [{ x: -20, z: -41.6 }, { x: -8, z: -42.5 },
+              { x: MARA_STAND.x, z: MARA_STAND.z }];
+    if (dest === "porch")
+      return [{ x: -8, z: -42.5 }, { x: -20, z: -41.6 },
+              { x: MARA_PORCH.x, z: MARA_PORCH.z }];
+    if (dest === "inside")
+      return [{ x: MARA_DOOR.x, z: MARA_DOOR.z },
+              { x: MARA_INSIDE.x, z: MARA_INSIDE.z }];
+    return [{ x: MARA_DOOR.x, z: MARA_DOOR.z },
+            { x: MARA_PORCH.x, z: MARA_PORCH.z }];
+  }
+  function maraAngleLerp(a, b, t) {
+    var d = (b - a) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return a + d * t;
+  }
+  function maraFarmhouseDoor() {
+    var found = null;
+    doors.forEach(function (d) {
+      if (d.building && d.building.name === "the farmhouse") found = d;
+    });
+    return found;
+  }
+  function updateMara(dt) {
+    if (!MARA.group) return;
+    var parts = MARA.parts;
+    var guest = COOP && COOP.mode === "guest";
+    var speedNow = 0;
+    if (guest) {
+      /* puppet: interpolate the host's Mara */
+      var gx = MARA.netX - MARA.x, gz = MARA.netZ - MARA.z;
+      var gd = Math.hypot(gx, gz);
+      if (gd > 14) { MARA.x = MARA.netX; MARA.z = MARA.netZ; }
+      else {
+        var k = Math.min(1, dt * 7);
+        MARA.x += gx * k; MARA.z += gz * k;
+        speedNow = gd * 7 * 0.6;
+      }
+      MARA.angle = maraAngleLerp(MARA.angle, MARA.netAngle, Math.min(1, dt * 7));
+    } else {
+      /* host / solo brain */
+      var threat = null, threatD = 13;
+      zombies.forEach(function (z) {
+        if (!z.alive) return;
+        var d = Math.hypot(z.x - MARA.x, z.z - MARA.z);
+        if (d < threatD) { threatD = d; threat = z; }
+      });
+      var maraZone = zoneOf(MARA.x, MARA.z);
+      if (threat && MARA.mode !== "inside" && MARA.mode !== "fleeIn") {
+        MARA.mode = "fleeIn";
+        MARA.waypoints = maraRouteTo("inside");
+        if (Math.hypot(P.x - MARA.x, P.z - MARA.z) < 26)
+          toast("Mara bolts for the farmhouse — zombies too close!");
+      } else if (threat && maraZone && zoneOf(threat.x, threat.z) === maraZone &&
+                 MARA.mode !== "fleeOut") {
+        MARA.mode = "fleeOut";
+        MARA.waypoints = maraRouteTo("out");
+      }
+      if (MARA.mode === "inside") {
+        if (threatD > 16) {
+          MARA.fleeHold += dt;
+          if (MARA.fleeHold > 4) {
+            MARA.fleeHold = 0;
+            MARA.mode = "toPorch";
+            MARA.waypoints = maraRouteTo("out");
+          }
+        } else MARA.fleeHold = 0;
+      }
+      /* pause + face a nearby survivor (talking or just close) */
+      var faceTarget = null, faceD = 2.6;
+      if (!G.dead && !drivingCar) {
+        var pd = Math.hypot(P.x - MARA.x, P.z - MARA.z);
+        if (pd < faceD) { faceD = pd; faceTarget = { x: P.x, z: P.z }; }
+      }
+      if (COOP && COOP.mode === "host") {
+        Object.keys(COOP.guests).forEach(function (id) {
+          var gst = COOP.guests[id].state;
+          if (!gst || gst.dead) return;
+          var d2 = Math.hypot(gst.x - MARA.x, gst.z - MARA.z);
+          if (d2 < faceD) { faceD = d2; faceTarget = { x: gst.x, z: gst.z }; }
+        });
+      }
+      var pausing = !!faceTarget && !threat &&
+        MARA.mode !== "fleeIn" && MARA.mode !== "fleeOut";
+      if (pausing) {
+        MARA.angle = maraAngleLerp(MARA.angle,
+          Math.atan2(faceTarget.x - MARA.x, faceTarget.z - MARA.z),
+          Math.min(1, dt * 6));
+      } else if (MARA.waypoints.length) {
+        var wp = MARA.waypoints[0];
+        var dx = wp.x - MARA.x, dz = wp.z - MARA.z;
+        var dist = Math.hypot(dx, dz);
+        if (dist < 0.55) {
+          MARA.waypoints.shift();
+          MARA.stuckT = 0;
+          if (!MARA.waypoints.length) {
+            MARA.mode = MARA.mode === "fleeIn" ? "inside"
+              : MARA.mode === "fleeOut" || MARA.mode === "toPorch" ? "porch"
+              : MARA.mode === "toStand" ? "stand" : "porch";
+            MARA.dwell = 16 + Math.random() * 16;
+            MARA.fleeHold = 0;
+          }
+        } else {
+          speedNow = (MARA.mode === "fleeIn" || MARA.mode === "fleeOut")
+            ? 4.3 : 2.15;
+          var stepX = dx / dist * speedNow * dt;
+          var stepZ = dz / dist * speedNow * dt;
+          var sub = Math.max(1, Math.ceil(
+            Math.max(Math.abs(stepX), Math.abs(stepZ)) / 0.1));
+          var moved = false;
+          for (var si = 0; si < sub; si++) {
+            if (canStepTo(MARA.x, MARA.z, MARA.x + stepX / sub, MARA.z, 0.34)) {
+              MARA.x += stepX / sub; moved = true;
+            }
+            if (canStepTo(MARA.x, MARA.z, MARA.x, MARA.z + stepZ / sub, 0.34)) {
+              MARA.z += stepZ / sub; moved = true;
+            }
+          }
+          MARA.stuckT = moved ? 0 : MARA.stuckT + dt;
+          if (MARA.stuckT > 3) {
+            /* wedged on a prop/car: slip to the waypoint, dog-style */
+            MARA.x = wp.x; MARA.z = wp.z; MARA.stuckT = 0;
+          }
+          MARA.angle = maraAngleLerp(MARA.angle, Math.atan2(dx, dz),
+            Math.min(1, dt * 7));
+          /* she works her own door */
+          var door = maraFarmhouseDoor();
+          if (door && Math.hypot(door.x - MARA.x, door.z - MARA.z) < 2.4 &&
+              (MARA.mode === "fleeIn" || MARA.mode === "fleeOut" ||
+               MARA.mode === "toPorch"))
+            door.target = 1;
+        }
+      } else if (MARA.mode === "stand" || MARA.mode === "porch") {
+        MARA.dwell -= dt;
+        var home = MARA.mode === "stand" ? MARA_STAND : MARA_PORCH;
+        var faceA = MARA.mode === "stand" ? Math.PI : 0.35;
+        MARA.angle = maraAngleLerp(MARA.angle, faceA, Math.min(1, dt * 3));
+        if (MARA.dwell <= 0 && !threat) {
+          if (MARA.mode === "stand") {
+            MARA.mode = "toPorch"; MARA.waypoints = maraRouteTo("porch");
+          } else {
+            MARA.mode = "toStand"; MARA.waypoints = maraRouteTo("stand");
+          }
+        }
+        void home;
+      }
+      resolveOverlap(MARA, 0.34);
+      /* Biscuit adores her */
+      MARA.heartCd = Math.max(0, MARA.heartCd - dt);
+      if (!drivingCar && Math.hypot(DOG.x - MARA.x, DOG.z - MARA.z) < 5.5) {
+        DOG.wag = Math.max(DOG.wag, 1.2);
+        if (MARA.heartCd <= 0) {
+          MARA.heartCd = 18;
+          dogHearts(3);
+          if (!MARA.dogToastDone &&
+              Math.hypot(P.x - MARA.x, P.z - MARA.z) < 14) {
+            MARA.dogToastDone = true;
+            toast("Biscuit adores Mara — full-body wag. She slips him a bit of egg.");
+          }
+        }
+      }
+    }
+    MARA.speedNow = speedNow;
+    MARA.phase += dt * (2.6 + speedNow * 2.2);
+    var trot = Math.min(1, speedNow / 3);
+    var sw = Math.sin(MARA.phase) * 0.55 * trot;
+    parts.legL.rotation.x = sw;
+    parts.legR.rotation.x = -sw;
+    var tending = !guest && MARA.mode === "stand" && speedNow === 0;
+    var dogNear = Math.hypot(DOG.x - MARA.x, DOG.z - MARA.z) < 2.6 && speedNow === 0;
+    if (tending) {
+      /* sorting crates at the stand */
+      parts.armR.rotation.x = -0.85 + Math.sin(elapsed * 2.6) * 0.35;
+      parts.armL.rotation.x = -0.55 + Math.cos(elapsed * 2.6) * 0.25;
+    } else if (dogNear) {
+      parts.armR.rotation.x = -0.95 + Math.sin(elapsed * 5) * 0.18; /* scritches */
+      parts.armL.rotation.x = -0.2;
+    } else if (dialogueOpen) {
+      parts.armR.rotation.x = -0.45 + Math.sin(elapsed * 3.2) * 0.22;
+      parts.armL.rotation.x = -0.3 + Math.cos(elapsed * 2.7) * 0.15;
+    } else {
+      var fleeing = MARA.mode === "fleeIn" || MARA.mode === "fleeOut";
+      parts.armL.rotation.x = -sw * (fleeing ? 1.3 : 0.8);
+      parts.armR.rotation.x = sw * (fleeing ? 1.3 : 0.8);
+    }
+    parts.skirt.rotation.y = Math.sin(MARA.phase) * 0.06 * trot;
+    MARA.group.position.set(MARA.x,
+      groundYAt(MARA.x, MARA.z) +
+        Math.abs(Math.cos(MARA.phase)) * 0.04 * trot -
+        (dogNear ? 0.09 : 0),
+      MARA.z);
+    MARA.group.rotation.y = MARA.angle;
+    MARA.group.visible = Math.hypot(MARA.x - P.x, MARA.z - P.z) < 58;
+    if (dialogueOpen &&
+        Math.hypot(MARA.x - P.x, MARA.z - P.z) > 7.5)
+      closeMaraDialogue();
+  }
+
+  /* ---------- quest + dialogue ---------- */
+  var objectiveEl = document.getElementById("objective");
+  var dialogueEl = document.getElementById("dialogue");
+  var dlgTextEl = document.getElementById("dlgText");
+  var dlgChoicesEl = document.getElementById("dlgChoices");
+  (function drawMaraPortrait() {
+    var c = document.getElementById("dlgPortrait");
+    if (!c) return;
+    var g = c.getContext("2d"), w = c.width, h = c.height;
+    g.fillStyle = "#7fae6a"; g.fillRect(0, 0, w, h);
+    g.fillStyle = "#5d8f44"; g.fillRect(0, h * 0.72, w, h * 0.28);
+    g.fillStyle = "#a53a2c"; g.fillRect(w * 0.62, h * 0.3, w * 0.34, h * 0.42);
+    g.fillStyle = "#6b4a3a";
+    g.beginPath(); g.moveTo(w * 0.58, h * 0.32); g.lineTo(w * 0.79, h * 0.14);
+    g.lineTo(w * 1.0, h * 0.32); g.closePath(); g.fill();
+    /* cardigan + apron + scarf */
+    g.fillStyle = "#d9a441";
+    g.beginPath(); g.moveTo(w * 0.14, h); g.lineTo(w * 0.2, h * 0.66);
+    g.lineTo(w * 0.62, h * 0.66); g.lineTo(w * 0.7, h); g.closePath(); g.fill();
+    g.fillStyle = "#f3ead6"; g.fillRect(w * 0.3, h * 0.74, w * 0.24, h * 0.26);
+    g.fillStyle = "#2e8b8b";
+    g.beginPath(); g.ellipse(w * 0.41, h * 0.66, w * 0.15, h * 0.055, 0, 0, Math.PI * 2); g.fill();
+    g.fillRect(w * 0.47, h * 0.68, w * 0.09, h * 0.16);
+    /* face + hair + bun */
+    g.fillStyle = "#c98a5e";
+    g.beginPath(); g.arc(w * 0.41, h * 0.44, w * 0.19, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#2e2118";
+    g.beginPath(); g.arc(w * 0.41, h * 0.38, w * 0.2, Math.PI, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(w * 0.41, h * 0.2, w * 0.1, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = "#d9b45c"; g.lineWidth = 4;
+    g.beginPath(); g.moveTo(w * 0.3, h * 0.17); g.lineTo(w * 0.53, h * 0.23); g.stroke();
+    g.fillStyle = "#2b2118";
+    g.beginPath(); g.arc(w * 0.345, h * 0.45, 3.4, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(w * 0.475, h * 0.45, 3.4, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = "#8a4a3a"; g.lineWidth = 3.4; g.lineCap = "round";
+    g.beginPath(); g.arc(w * 0.41, h * 0.5, w * 0.07, 0.25, Math.PI - 0.25); g.stroke();
+    g.fillStyle = "rgba(232,168,188,.75)";
+    g.beginPath(); g.ellipse(w * 0.29, h * 0.52, w * 0.05, h * 0.028, 0, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(w * 0.53, h * 0.52, w * 0.05, h * 0.028, 0, 0, Math.PI * 2); g.fill();
+  })();
+  function questObjectiveText() {
+    if (QUEST.stage === 1)
+      return "<b>Mara:</b> clear the barn yard — " + QUEST.kills + "/5 zombies";
+    if (QUEST.stage === 2)
+      return "<b>Mara:</b> bring 3 bandages — have ×" + G.bandages;
+    if (QUEST.stage === 3)
+      return "<b>Mara:</b> your tactical bag is waiting";
+    if (QUEST.stage === 4 && QUEST.doneAt &&
+        typeof elapsed !== "undefined" && elapsed - QUEST.doneAt < 7)
+      return "<b>Quest complete</b> — Mara's tactical bag is yours";
+    return "";
+  }
+  function updateObjectivePill() {
+    if (!objectiveEl) return;
+    var html = questObjectiveText();
+    if (!html) {
+      if (objectiveEl.style.display !== "none")
+        objectiveEl.style.display = "none";
+      return;
+    }
+    if (objectiveEl.innerHTML !== html) objectiveEl.innerHTML = html;
+    if (objectiveEl.style.display !== "block")
+      objectiveEl.style.display = "block";
+  }
+  function grantQuestReward() {
+    /* tactical bag: straight onto the back if the bag slot is
+       free, else into the bag; false when there's no room at all */
+    if (!INV.bag) {
+      INV.bag = "tacticalBag";
+      setCapacitySlots();
+      syncCounts(); syncWeaponVisual();
+      return true;
+    }
+    if (addItem("tacticalBag", 1)) return true;
+    return false;
+  }
+  function finishQuest() {
+    QUEST.stage = 4;
+    QUEST.doneAt = typeof elapsed !== "undefined" ? elapsed : 0;
+    updateObjectivePill();
+    saveGame();
+  }
+  function acceptQuest() {
+    if (QUEST.stage !== 0) return;
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "quest", act: "accept" });
+      toast("Mara nods — barn yard, five zombies. (Shared quest)");
+      closeMaraDialogue();
+      return;
+    }
+    QUEST.stage = 1; QUEST.kills = 0; QUEST.met = true;
+    toast("Quest: clear 5 zombies near the barn for Mara");
+    tone(660, 880, 0.14, "sine", 0.07);
+    updateObjectivePill(); saveGame();
+    renderMaraDialogue();
+  }
+  function giveBandages() {
+    if (QUEST.stage !== 2) return;
+    if (G.bandages < 3) {
+      toast("Mara needs 3 bandages — you have ×" + G.bandages +
+        ". Clinic, dressers and trunks hold them");
+      return;
+    }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "quest", act: "give" });
+      return;   /* ack consumes + grants, so two guests can't double-dip */
+    }
+    if (!INV.bag || canAddItem("tacticalBag", 1)) {
+      G.bandages -= 3;
+      grantQuestReward();
+      finishQuest();
+      toast("Mara trades her tactical bag (+5 slots) for the bandages. Fair deal.");
+      tone(660, 880, 0.14, "sine", 0.07);
+      tone(880, 1174, 0.18, "sine", 0.07, 0.12);
+      updateHUD();
+      renderMaraDialogue();
+    } else {
+      toast("Your bag is full and you're wearing one — store something, " +
+        "then Mara hands over the tactical bag");
+    }
+  }
+  /* host side of guest quest actions */
+  function hostQuestAction(id, g, msg) {
+    if (coopGuestDist(g, MARA.x, MARA.z) > 7) return;
+    if (msg.act === "accept" && QUEST.stage === 0) {
+      QUEST.stage = 1; QUEST.kills = 0; QUEST.met = true;
+      coopBroadcast({ t: "toast",
+        msg: g.name + " took Mara's quest — clear 5 zombies near the barn!" });
+      toast(g.name + " took Mara's quest — barn yard, 5 zombies (shared)");
+      updateObjectivePill(); saveGame();
+    } else if (msg.act === "give" && QUEST.stage === 2) {
+      QUEST.stage = 3;   /* claim the hand-off for this guest */
+      coopSendTo(id, { t: "questAck", act: "give" });
+      updateObjectivePill(); saveGame();
+    } else if (msg.act === "rewarded" && QUEST.stage === 3) {
+      finishQuest();
+      coopBroadcast({ t: "toast",
+        msg: g.name + " gave Mara the bandages — tactical bag earned!" });
+      toast(g.name + " finished Mara's quest — tactical bag earned");
+    } else if (msg.act === "rewardFail" && QUEST.stage === 3) {
+      QUEST.stage = 2;
+      updateObjectivePill(); saveGame();
+    }
+  }
+  function guestQuestAck(msg) {
+    if (msg.act !== "give") return;
+    if (G.bandages >= 3 && (!INV.bag || canAddItem("tacticalBag", 1))) {
+      G.bandages -= 3;
+      grantQuestReward();
+      QUEST.stage = 4;
+      QUEST.doneAt = elapsed;
+      coopSend({ t: "quest", act: "rewarded" });
+      toast("Mara trades her tactical bag (+5 slots) for the bandages. Fair deal.");
+      tone(660, 880, 0.14, "sine", 0.07);
+      updateHUD(); updateObjectivePill(); saveGame();
+      if (dialogueOpen) renderMaraDialogue();
+    } else {
+      coopSend({ t: "quest", act: "rewardFail" });
+      toast(G.bandages < 3
+        ? "Mara needs 3 bandages — you have ×" + G.bandages
+        : "Bag full — store something, then Mara hands over the tactical bag");
+    }
+  }
+  var maraAmbientLines = [
+    "Eggs are still coming, if the hens stay calm. Zombies don't bother hens much. Small mercies.",
+    "Biscuit's a good judge of character. He liked you right away, so I do too.",
+    "Hardware store on Harlow Ave still has padded jackets and quivers, last I looked. Clinic too.",
+    "Set a snare by the field edge if you're hungry. Rabbits are quicker than zombies, but not by much.",
+    "North Harlow's quieter than Maple Street. Quieter isn't safer, mind.",
+    "That barn's stood since before I was born. It'll outlast all of this."
+  ];
+  function renderMaraDialogue() {
+    if (!dialogueEl) return;
+    var text, choices = [];
+    var dogNear = Math.hypot(DOG.x - MARA.x, DOG.z - MARA.z) < 5;
+    if (QUEST.stage === 0) {
+      text = "Well now — a living face. I'm Mara, this is my farm, " +
+        "and that's my barn the dead keep wandering into. Clear " +
+        "five of them out of the barn yard for me and I'll make " +
+        "it worth your while." +
+        (dogNear ? " And who's this handsome boy? Oh, we're friends already." : "");
+      choices.push({ label: "I'll clear the barn yard", primary: true, fn: acceptQuest });
+      choices.push({ label: "Not yet", fn: closeMaraDialogue });
+    } else if (QUEST.stage === 1) {
+      text = "Barn yard's at " + QUEST.kills + " of 5. They shuffle " +
+        "in from County Road — axe work is quiet work, if you're " +
+        "saving shells. Come back when it's clear.";
+      choices.push({ label: "On it", primary: true, fn: closeMaraDialogue });
+    } else if (QUEST.stage === 2) {
+      text = G.bandages >= 3
+        ? "Yard's clear and I can breathe again. Now — my hands " +
+          "are cut up from the fence wire. Three bandages and my " +
+          "old tactical bag is yours. Five extra slots, treated me well."
+        : "Yard's clear, thank you. One more thing: my hands are " +
+          "cut up from the fence wire. Bring me 3 bandages — you " +
+          "have ×" + G.bandages + " — and my tactical bag (+5 slots) is yours. " +
+          "Clinic, dressers and car trunks hold bandages.";
+      choices.push({
+        label: "Give 3 bandages (have ×" + G.bandages + ")",
+        primary: true, disabled: G.bandages < 3, fn: giveBandages
+      });
+      choices.push({ label: "I'll find some", fn: closeMaraDialogue });
+    } else if (QUEST.stage === 3) {
+      text = "That's the last of them — bag's yours, friend. " +
+        "Mind the straps, they've seen things.";
+      choices.push({ label: "Thank you, Mara", primary: true, fn: closeMaraDialogue });
+    } else {
+      QUEST.talkCount = (QUEST.talkCount || 0) + 1;
+      text = maraAmbientLines[(QUEST.talkCount - 1) % maraAmbientLines.length];
+      choices.push({ label: "Stay safe, Mara", primary: true, fn: closeMaraDialogue });
+    }
+    dlgTextEl.textContent = text;
+    dlgChoicesEl.innerHTML = "";
+    choices.forEach(function (ch) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = ch.label;
+      if (ch.primary) btn.className = "primary";
+      btn.disabled = !!ch.disabled;
+      bindAction(btn, ch.fn, { scroll: true });
+      dlgChoicesEl.appendChild(btn);
+    });
+  }
+  function openMaraDialogue() {
+    ensureAudio();
+    if (G.dead || drivingCar) return false;
+    if (Math.hypot(MARA.x - P.x, MARA.z - P.z) > 4.2) {
+      toast("Mara's too far to talk — walk up to her");
+      return false;
+    }
+    QUEST.met = true;
+    P.angle = Math.atan2(MARA.x - P.x, MARA.z - P.z);
+    dialogueOpen = true;
+    dialogueEl.hidden = false;
+    guardMenuTap();
+    tone(520, 700, 0.1, "sine", 0.05);
+    renderMaraDialogue();
+    return true;
+  }
+  function closeMaraDialogue() {
+    if (!dialogueOpen) return;
+    dialogueOpen = false;
+    if (dialogueEl) dialogueEl.hidden = true;
+    guardMenuTap();
+  }
+  bindAction(document.getElementById("dlgClose"), closeMaraDialogue);
+  updateObjectivePill();
+
+  /* ---------- per-frame ---------- */
+  function updatePhase13(dt) {
+    updateMara(dt);
+    updateObjectivePill();
+    if (COOP && COOP.mode === "guest") return; /* host runs snare timers */
+    SNARES.forEach(function (sn) {
+      if (sn.state !== "set") return;
+      sn.timer -= dt;
+      if (sn.timer <= 0) {
+        sn.state = "caught";
+        sn.rabbit.visible = true;
+        if (Math.hypot(sn.x - P.x, sn.z - P.z) < 55) {
+          toast("A snare caught a rabbit! Gold loop on the minimap — go collect");
+          tone(880, 1174, 0.14, "sine", 0.06);
+        }
+        saveGame();
+      }
+    });
+  }
 
   /* ---------------- weather over the Danger cycle ---------------- */
   var WEATHER_TYPES = {
@@ -12913,6 +14088,7 @@
     updateDog(dt);
     updateFlashlight(dt);
     updatePhase6(dt);
+    updatePhase13(dt);
     updateAmbience(dt);
     updateCulling(dt);
     minimapTimer -= dt;
@@ -13246,7 +14422,8 @@
 
     /* context cue (small, never blocks the view, nothing auto-opens;
        hidden while a menu is open so nothing stacks) */
-    var near = (typeof menuState !== "undefined" && menuState && menuState.kind)
+    var near = ((typeof menuState !== "undefined" && menuState && menuState.kind) ||
+        dialogueOpen)
       ? null : nearestInteract();
     if (near) {
       if (cueEl.innerHTML !== near.cue) cueEl.innerHTML = near.cue;
@@ -13366,7 +14543,7 @@
     if (e.code === "Space" && drivingCar) brakeHeld = true;
     if (!e.repeat) {
       if (e.code === "Space" || e.code === "KeyJ") swingAxe();
-      else if (e.code === "Escape") { closeMenu(); closeInvPanel(); closeSettings(); }
+      else if (e.code === "Escape") { closeMenu(); closeInvPanel(); closeSettings(); closeMaraDialogue(); }
       else if (e.code === "KeyI") toggleInvPanel();
       else if (e.code === "KeyE") contextAction();
       else if (e.code === "KeyC") craftPlanks();
@@ -14120,6 +15297,7 @@
         : P.speedNow) * 100) / 100,
       health: Math.round(G.health), weapon: equippedWeapon,
       dead: !!G.dead, swing: COOP.swingSeq,
+      bag: INV.bag, armor: INV.armor, accessory: INV.accessory,
       car: car ? cars.indexOf(car) : -1,
       seat: drivingCar ? "driver"
         : COOP.passengerCar ? COOP.passengerSeat : null,
@@ -14242,7 +15420,31 @@
     var legL = leg(1), legR = leg(-1), armL = arm(1), armR = arm(-1);
     rbox(g, 0.64, 0.78, 0.4, jacket, 0, 1.26, 0, 0.13);
     box(g, 0.66, 0.14, 0.42, mat(col.cap, 0.85), 0, 0.92, 0);
-    rbox(g, 0.52, 0.66, 0.26, mat(col.pack, 0.8), 0, 1.28, -0.34, 0.09);
+    var defaultPack = new THREE.Group(); g.add(defaultPack);
+    rbox(defaultPack, 0.52, 0.66, 0.26, mat(col.pack, 0.8), 0, 1.28, -0.34, 0.09);
+    /* Phase 13 worn gear on remote survivors */
+    var gear = { defaultPack: defaultPack };
+    var duffle = new THREE.Group();
+    duffle.position.set(0, 1.3, -0.42); duffle.rotation.z = 0.5; g.add(duffle);
+    var dBody = cyl(duffle, 0.24, 0.24, 0.86, mat(0x5d6b3a, 0.92), 0, 0, 0, 12);
+    dBody.rotation.z = Math.PI / 2;
+    gear.duffle = duffle; duffle.visible = false;
+    var tactical = new THREE.Group();
+    tactical.position.set(0, 1.3, -0.4); g.add(tactical);
+    rbox(tactical, 0.6, 0.82, 0.34, mat(0x3d4a2e, 0.92), 0, 0, 0, 0.09);
+    rbox(tactical, 0.5, 0.34, 0.14, mat(0x4e5c38, 0.92), 0, -0.18, -0.22, 0.05);
+    box(tactical, 0.22, 0.13, 0.03, mat(0xf2b544, 0.8), 0, 0.3, -0.19).castShadow = false;
+    gear.tactical = tactical; tactical.visible = false;
+    var armorG = new THREE.Group(); g.add(armorG);
+    rbox(armorG, 0.72, 0.82, 0.5, mat(0x7a5a3a, 0.95), 0, 1.26, 0, 0.16);
+    [0.98, 1.18, 1.38, 1.56].forEach(function (ly) {
+      box(armorG, 0.74, 0.045, 0.52, mat(0x64482c, 0.95), 0, ly, 0).castShadow = false;
+    });
+    gear.armor = armorG; armorG.visible = false;
+    var quiverG = new THREE.Group();
+    quiverG.position.set(0.3, 1.32, -0.4); quiverG.rotation.z = -0.28; g.add(quiverG);
+    cyl(quiverG, 0.12, 0.1, 0.78, mat(0x6b4a2c, 0.9), 0, 0, 0, 10);
+    gear.quiver = quiverG; quiverG.visible = false;
     cyl(g, 0.09, 0.1, 0.16, skin, 0, 1.72, 0, 10);
     ball(g, 0.27, skin, 0, 1.98, 0);
     ball(g, 0.045, mat(0x2b2118, 0.5), -0.1, 2.02, 0.24);
@@ -14278,7 +15480,7 @@
     g.add(plate);
     scene.add(g);
     return { group: g, legL: legL, legR: legR, armL: armL, armR: armR,
-             weapons: weapons, plate: plate };
+             weapons: weapons, plate: plate, gear: gear };
   }
   function coopEnsureRemote(id, name, colorIdx) {
     var r = COOP.remotes[id];
@@ -14318,6 +15520,14 @@
     r.seat = st.seat == null ? null : st.seat;
     if (typeof st.swing === "number" && st.swing !== r.swing) {
       r.swing = st.swing; r.swingT = 0;
+    }
+    var gear = r.avatar && r.avatar.gear;
+    if (gear) {
+      gear.duffle.visible = st.bag === "duffleBag";
+      gear.tactical.visible = st.bag === "tacticalBag";
+      gear.defaultPack.visible = !gear.duffle.visible && !gear.tactical.visible;
+      gear.armor.visible = st.armor === "paddedArmor";
+      gear.quiver.visible = st.accessory === "quiver";
     }
     if (Math.hypot(r.tx - r.x, r.tz - r.z) > 14) { r.x = r.tx; r.z = r.tz; }
   }
@@ -14581,7 +15791,16 @@
                 Math.round(f.fuel)];
       }),
       cycle: { phaseT: G.phaseT, day: G.day },
-      weather: { from: WEATHER.from, to: WEATHER.to, blend: WEATHER.blend }
+      weather: { from: WEATHER.from, to: WEATHER.to, blend: WEATHER.blend },
+      quest: { stage: QUEST.stage, kills: QUEST.kills, met: !!QUEST.met },
+      mara: { x: Math.round(MARA.x * 100) / 100,
+              z: Math.round(MARA.z * 100) / 100,
+              angle: Math.round(MARA.angle * 1000) / 1000,
+              mode: MARA.mode },
+      snares: SNARES.map(function (sn) {
+        return [Math.round(sn.x * 100) / 100, Math.round(sn.z * 100) / 100,
+                sn.state === "caught" ? 1 : 0, Math.round(sn.timer)];
+      })
     };
   }
 
@@ -14753,6 +15972,20 @@
         if (ci >= 0) boxColliders.splice(ci, 1);
       }
     }
+    /* Phase 13: shared quest, Mara puppet, snares */
+    if (snap.quest && typeof snap.quest === "object") {
+      QUEST.stage = Math.floor(coopClamp(snap.quest.stage, 0, 4, QUEST.stage));
+      QUEST.kills = Math.floor(coopClamp(snap.quest.kills, 0, 5, QUEST.kills));
+      QUEST.met = !!snap.quest.met;
+      updateObjectivePill();
+    }
+    if (snap.mara && typeof snap.mara === "object") {
+      MARA.netX = coopClamp(snap.mara.x, BOUNDS.minX, BOUNDS.maxX, MARA.x);
+      MARA.netZ = coopClamp(snap.mara.z, BOUNDS.minZ, BOUNDS.maxZ, MARA.z);
+      MARA.netAngle = coopClamp(snap.mara.angle, -7, 7, MARA.angle);
+      if (typeof snap.mara.mode === "string") MARA.mode = snap.mara.mode;
+    }
+    if (Array.isArray(snap.snares)) coopApplySnares(snap.snares);
     /* campfires reconcile */
     if (Array.isArray(snap.fires)) {
       var matched = [];
@@ -15029,6 +16262,8 @@
       }
       return;
     }
+    if (msg.t === "quest") { hostQuestAction(id, g, msg); return; }
+    if (msg.t === "snare") { hostSnareAction(id, g, msg); return; }
     if (msg.t === "bye") coopHostDropGuest(id, true);
   }
 
@@ -15074,6 +16309,8 @@
       coopLeave(true);
       return;
     }
+    if (msg.t === "questAck") { guestQuestAck(msg); return; }
+    if (msg.t === "snareAck") { guestSnareAck(msg); return; }
     if (msg.t === "toast") toast(String(msg.msg || "").slice(0, 140));
   }
 
@@ -15697,7 +16934,16 @@
     coopSeatCapacity: coopSeatCapacity,
     coopEnterPassenger: coopEnterPassenger,
     coopExitPassenger: coopExitPassenger,
-    coopMakeCode: coopMakeCode, coopCleanName: coopCleanName
+    coopMakeCode: coopMakeCode, coopCleanName: coopCleanName,
+    QUEST: QUEST, MARA: MARA, SNARES: SNARES,
+    openMaraDialogue: openMaraDialogue, closeMaraDialogue: closeMaraDialogue,
+    acceptQuest: acceptQuest, giveBandages: giveBandages,
+    questObjectiveText: questObjectiveText,
+    updateObjectivePill: updateObjectivePill, updatePhase13: updatePhase13,
+    placeSnareHere: placeSnareHere, collectSnare: collectSnare,
+    recoverSnare: recoverSnare, nearestSnare: nearestSnare,
+    armorDamageMul: armorDamageMul, containers: containers,
+    limbs: limbs, dialogueOpen: function () { return dialogueOpen; }
   };
   scene.traverse(function (o) {
     if (!o.isMesh || !o.castShadow || !o.geometry || !o.geometry.parameters) return;
