@@ -355,7 +355,7 @@
   }
   #dock button:active { transform: translateY(1px); }
   #dock button:disabled { opacity: .42; cursor: default; }
-  #benchBtn, #fireBtn, #boxBtn { border-color: rgba(255, 209, 102, .75); color: #ffd166; }
+  #benchBtn, #fireBtn, #boxBtn, #rackBtn { border-color: rgba(255, 209, 102, .75); color: #ffd166; }
   #dock { flex-wrap: wrap; justify-content: center; width: max-content; max-width: 96vw; }
   #dock button[hidden] { display: none; }
 
@@ -643,7 +643,7 @@
   <button id="viewBtn" type="button">View: Tilt</button>
 </div>
 
-<div class="chip" id="hint"><b>WASD</b> move · <b>Space</b> attack (hold = draw bow) · <b>1–4</b> weapons · <b>R</b> reload · <b>E</b> use · <b>I</b> inventory · <b>Gear menu</b> builds campfire/workbench · <b>F</b> eat · <b>Q</b> heal</div>
+<div class="chip" id="hint"><b>WASD</b> move · <b>Space</b> attack (hold = draw bow) · <b>1–4</b> weapons · <b>R</b> reload · <b>E</b> use · <b>I</b> inventory · <b>Gear menu</b> builds campfire/workbench/drying rack · <b>F</b> eat · <b>Q</b> heal</div>
 <div class="chip" id="fps">— fps</div>
 <div class="chip" id="cue"></div>
 <div class="chip" id="toast" role="status"></div>
@@ -669,6 +669,7 @@
 <div id="dock" aria-label="Nearby actions">
   <button id="benchBtn" type="button" hidden>BENCH</button>
   <button id="fireBtn" type="button" hidden>FIRE</button>
+  <button id="rackBtn" type="button" hidden>RACK</button>
   <button id="boxBtn" type="button" hidden>BOX</button>
 </div>
 
@@ -723,6 +724,7 @@
   <div class="settingsLabel">Build</div>
   <button id="buildFireBtn" class="settingsAction" type="button">Build campfire<small>2 logs or 4 planks</small></button>
   <button id="buildBenchBtn" class="settingsAction" type="button">Build workbench<small>2 logs or 4 planks</small></button>
+  <button id="buildRackBtn" class="settingsAction" type="button">Build drying rack<small>3 logs + 6 planks · dry rabbit hides into leather</small></button>
   <div class="settingsLabel">Sound</div>
   <button id="ambienceBtn" class="settingsAction" type="button">Ambience: Low<small>wind, birds by day, crickets &amp; owls by night — muffled indoors</small></button>
   <div class="settingsLabel">Graphics</div>
@@ -1075,8 +1077,10 @@
     netX: 2, netZ: -42.35, netAngle: Math.PI, fleeHold: 0,
     dogToastDone: false, heartCd: 0, talkFace: null
   };
-  var SNARES = [];        /* placed snare traps {x,z,angle,state,timer,group,rabbit} */
+  var SNARES = [];        /* placed snares {x,z,angle,state,timer,uses,ownerLv,meat,hide,group,rabbit} */
   var savedSnares = null; /* restored once the snare builder exists */
+  var DRYING_RACKS = [];  /* hide racks {x,z,angle,drying:[sec],ready,group,collider} */
+  var savedRacks = null;  /* restored once the rack builder exists */
   var dialogueOpen = false;
 
   /* ---------------- ground, road, sidewalks ---------------- */
@@ -4703,7 +4707,8 @@
     hasBow: false, arrows: 0, drawing: false, drawT: 0, bowCd: 0,
     shootCd: 0, reloadT: 0, reloadKind: "pistol", recoilT: 0, aimT: 0, warmToastAt: -99,
     logs: 0, planks: 0, metal: 0, springs: 0,
-    meleeXP: 0, woodXP: 0, mechanicXP: 0, day: 1,
+    cloth: 0, hide: 0, leather: 0,
+    meleeXP: 0, woodXP: 0, mechanicXP: 0, hunterXP: 0, day: 1,
     barricadeToastAt: -9,
     dead: false, danger: 1, label: "Afternoon",
     seenSpecials: { runner: false, brute: false, screamer: false },
@@ -4723,9 +4728,12 @@
      shells, arrows, metal and springs stack in slots. One
      two-handed weapon (shotgun OR bow) can be carried, equipped
      slot-free; swapping means storing it in a crafted wooden
-     storage box (15 slots). Phase 13: duffle (+3) / tactical (+5)
-     bags, quiver, padded armor, snare trap and trowel all spawn as
-     logical loot and show on the body when worn.
+     storage box (15 slots). Phase 13 gear, Kevin's economy:
+     duffle (+3), snare traps and trowels are loot; tactical bag
+     (+5, also Mara's quest reward), quiver and padded armor are
+     workbench-crafted from cloth (dismantling only — never loot)
+     and leather (rabbit hides dried on a rack). Worn gear shows
+     on the body.
      INV.slots is the source of truth; G.logs/planks/ammo/shells/
      arrows/metal/springs are synced counts for the older systems.
      ================================================================ */
@@ -4737,6 +4745,9 @@
     arrows:      { name: "Arrows",        short: "ARROW",   stack: 10 },
     metal:       { name: "Metal",         short: "METAL",   stack: 15 },
     springs:     { name: "Metal springs", short: "SPRING",  stack: 10 },
+    cloth:       { name: "Cloth",         short: "CLOTH",   stack: 10 },
+    hide:        { name: "Rabbit hide",   short: "HIDE",    stack: 10 },
+    leather:     { name: "Leather",       short: "LEATHER", stack: 10 },
     storageBox:  { name: "Wooden storage box", short: "BOX", stack: 1 },
     toolSet:     { name: "Wooden tool set", short: "TOOLS", stack: 1 },
     lockpick:    { name: "Lockpick",      short: "PICK",  stack: 1 },
@@ -4759,7 +4770,8 @@
   var BASE_SLOTS = 5, STORAGE_SLOTS = 15, QUIVER_CAP = 25;
   var INV = {
     slots: [null, null, null, null, null],
-    bag: null, armor: null, accessory: null, quiverArrows: 0
+    bag: null, armor: null, accessory: null, quiverArrows: 0,
+    accessoryDur: 0   /* uses left on an equipped snare trap */
   };
   var storageBoxes = [];
   var pendingLootLeftover = [], pendingLootBlocked = null;
@@ -4771,6 +4783,9 @@
     var it = { id: id, qty: qty };
     if (id === "toolSet") it.dur = extra && extra.dur != null ? extra.dur : 3;
     if (id === "lockpick") it.dur = extra && extra.dur != null ? extra.dur : 5;
+    if (id === "snareTrap")
+      it.dur = Math.max(1, Math.min(3,
+        extra && extra.dur != null ? Math.floor(extra.dur) || 3 : 3));
     if (id === "gasCan")
       it.fuel = Math.max(0, Math.min(GAS_CAN_CAP,
         extra && extra.fuel != null ? Math.round(extra.fuel) : 0));
@@ -4803,6 +4818,9 @@
     G.arrows = countItem("arrows");
     G.metal = countItem("metal");
     G.springs = countItem("springs");
+    G.cloth = countItem("cloth");
+    G.hide = countItem("hide");
+    G.leather = countItem("leather");
   }
   /* generic stack add into a slot array; returns how many fit */
   function addToSlots(slots, id, qty, extra) {
@@ -5000,7 +5018,7 @@
 
   function invSignature() {
     return JSON.stringify([INV, G.hasPistol, G.hasShotgun, G.hasBow,
-      G.food, G.rawFood, G.cookedFood, G.bandages, G.day,
+      G.food, G.rawFood, G.cookedFood, G.bandages, G.day, G.hunterXP,
       G.perks, perkPointsAvailable(), G.bleeding ? 1 : 0,
       storageBoxes.map(function (b) { return b.items; }),
       cars.map(function (c) {
@@ -5044,8 +5062,11 @@
       return false;
     }
     INV.slots[index] = null;
-    if (current) INV.slots[index] = makeItem(current, 1);
+    if (current) INV.slots[index] = makeItem(current, 1,
+      current === "snareTrap" ? { dur: INV.accessoryDur || 3 } : null);
     INV[kind] = item.id;
+    if (kind === "accessory")
+      INV.accessoryDur = item.id === "snareTrap" ? (item.dur || 3) : 0;
     if (kind === "bag") setCapacitySlots();
     if (item.id === "quiver") {
       /* loose arrows move into the quiver and free their slot */
@@ -5062,7 +5083,8 @@
       (kind === "bag" ? " — " + invCapacity() + " bag slots"
        : item.id === "quiver" ? " — arrows ride in the quiver (max " + QUIVER_CAP + "), no slot used"
        : item.id === "paddedArmor" ? " — bites hurt 25% less, bleeding is half as likely"
-       : item.id === "snareTrap" ? " — open your bag and tap Place snare on grass"
+       : item.id === "snareTrap" ? " — open your bag and tap Place snare on grass, then leave the area (" +
+          (item.dur || 3) + " catches in it)"
        : item.id === "trowel" ? " — farming prep, riding your hip" : ""));
     updateHUD();
     return true;
@@ -5099,7 +5121,9 @@
     } else {
       if (!canAddItem(current, 1)) { bagFullToast(); return false; }
       INV[kind] = null;
-      addItem(current, 1);
+      addItem(current, 1,
+        current === "snareTrap" ? { dur: INV.accessoryDur || 3 } : null);
+      if (kind === "accessory") INV.accessoryDur = 0;
     }
     syncCounts(); syncWeaponVisual();
     tone(520, 380, 0.09, "sine", 0.05);
@@ -5446,6 +5470,8 @@
     if (def.slot && !INV[def.slot] && !canAddItem(item.id, 1)) {
       boxObj.items[index] = null;
       INV[def.slot] = item.id;
+      if (def.slot === "accessory")
+        INV.accessoryDur = item.id === "snareTrap" ? (item.dur || 3) : 0;
       if (def.slot === "bag") setCapacitySlots();
       if (item.id === "quiver" && countInSlots(INV.slots, "arrows") > 0) {
         var move = Math.min(QUIVER_CAP, countInSlots(INV.slots, "arrows"));
@@ -5613,6 +5639,98 @@
       if (s && s.id === "lockpick" && (!best || s.dur < best.dur)) best = s;
     });
     return best;
+  }
+  /* ---------- Phase 13 gear crafting + dismantling ----------
+     Kevin's economy: tactical bag / quiver / padded armor are
+     NEVER loot — workbench crafts from cloth + leather (+planks).
+     Cloth itself is never loot either: it only comes from
+     dismantling duffle bags and snare traps at the workbench.
+     Trowels loot, dismantle to metal, or craft from metal. */
+  var GEAR_RECIPES = {
+    tacticalBag: { costs: [{ id: "cloth", qty: 3 }, { id: "leather", qty: 5 }],
+      note: "+5 bag slots (10 total) · or earn Mara's from her quest" },
+    quiver: { costs: [{ id: "planks", qty: 4 }, { id: "cloth", qty: 2 }],
+      note: "25 arrows ride slot-free on your back" },
+    paddedArmor: { costs: [{ id: "cloth", qty: 5 }, { id: "leather", qty: 8 }],
+      note: "bites hurt 25% less, bleeding half as likely" },
+    trowel: { costs: [{ id: "metal", qty: 5 }],
+      note: "farming prep, rides your hip (also lootable)" }
+  };
+  var DISMANTLE_YIELD = {
+    duffleBag: { id: "cloth", qty: 1 },
+    snareTrap: { id: "cloth", qty: 1 },
+    trowel: { id: "metal", qty: 1 }
+  };
+  function gearCostLabel(costs) {
+    return costs.map(function (c) {
+      return c.qty + " " + itemDef(c.id).name.toLowerCase();
+    }).join(" + ");
+  }
+  function gearHaveLabel(costs) {
+    return costs.map(function (c) {
+      return craftHaveLabel(c.id, itemDef(c.id).name.toLowerCase());
+    }).join(" · ");
+  }
+  function craftGear(id) {
+    ensureAudio();
+    if (G.dead || drivingCar) return false;
+    if (!nearWorkbench()) { noBenchToast(); return false; }
+    var recipe = GEAR_RECIPES[id];
+    if (!recipe) return false;
+    if (!canCraftCost(recipe.costs)) {
+      toast(itemDef(id).name + " needs " + gearCostLabel(recipe.costs) +
+        " — have " + gearHaveLabel(recipe.costs) +
+        ". Cloth: dismantle duffles/snares here. Leather: dry rabbit hides on a rack (gear menu builds one)");
+      tone(220, 180, 0.12, "square", 0.05);
+      return false;
+    }
+    if (!canAddItem(id, 1, craftBagRemovals(recipe.costs))) {
+      bagFullToast("the " + itemDef(id).name.toLowerCase() +
+        " needs a free slot — it doesn't stack");
+      return false;
+    }
+    var paid = payCraftCost(recipe.costs);
+    addItem(id, 1);
+    workbench.shake = 1;
+    spawnChips(workbench.x, 1.25, workbench.z, 8);
+    tone(520, 760, 0.12, "sine", 0.06);
+    tone(880, 1174, 0.14, "sine", 0.05, 0.12);
+    toast(itemDef(id).name + " crafted (" + gearCostLabel(recipe.costs) +
+      ") — open your bag to equip it" + storagePaidNote(paid));
+    updateHUD(); saveGame();
+    return true;
+  }
+  function dismantleGearAtBench(id) {
+    ensureAudio();
+    if (G.dead || drivingCar) return false;
+    if (!nearWorkbench()) { noBenchToast(); return false; }
+    var y = DISMANTLE_YIELD[id];
+    if (!y) return false;
+    var index = -1;
+    INV.slots.forEach(function (s, i) {
+      if (index < 0 && s && s.id === id) index = i;
+    });
+    if (index < 0) {
+      toast("No " + itemDef(id).name.toLowerCase() +
+        " in your bag to dismantle" +
+        (INV.bag === id || INV.accessory === id
+          ? " — unequip it first" : ""));
+      return false;
+    }
+    if (!canAddItem(y.id, y.qty, [{ id: id, qty: 1 }])) {
+      bagFullToast("make room for the " + itemDef(y.id).name.toLowerCase());
+      return false;
+    }
+    INV.slots[index] = null;
+    addItem(y.id, y.qty);
+    workbench.shake = 1;
+    spawnChips(workbench.x, 1.25, workbench.z, 6);
+    tone(320, 180, 0.12, "square", 0.07);
+    tone(620, 880, 0.1, "sine", 0.05, 0.1);
+    toast(itemDef(id).name + " dismantled — +" + y.qty + " " +
+      itemDef(y.id).name.toLowerCase() + " (have " + countItem(y.id) + ")");
+    updateHUD(); saveGame();
+    return true;
   }
   function lockpickChance(level) {
     var chance = 0.35 + 0.08 * Math.max(0, (level || 1) - 1) +
@@ -6104,6 +6222,8 @@
         ? "durability " + item.dur + "/3"
         : item.id === "lockpick"
           ? item.dur + "/5 uses"
+          : item.id === "snareTrap"
+            ? (item.dur || 3) + "/3 catches"
           : item.id === "gasCan"
             ? "fuel " + Math.round(item.fuel || 0) + "/" + GAS_CAN_CAP
             : "×" + item.qty + (def.stack > 1 ? " / " + def.stack : "");
@@ -6132,12 +6252,15 @@
     if (item.id === "storageBox") extra = "Tap Place, then it stands where you face. 15 storage slots — the only way to swap two-handed weapons.";
     else if (item.id === "toolSet") extra = "Dismantle vehicles for metal and do full vehicle repairs from the steering-wheel menu (repairs don't wear it). " + item.dur + " of 3 dismantle uses left.";
     else if (item.id === "lockpick") extra = "Pick locked vehicles from the steering-wheel menu. " + item.dur + " of 5 attempts left; success chance rises with Mechanic level.";
-    else if (item.id === "quiver") extra = "Equip in the accessory slot: arrows ride in the quiver (max " + QUIVER_CAP + ") and use no bag slot.";
-    else if (item.id === "duffleBag") extra = "Equip in the bag slot: +" + def.bonus + " bag slots.";
-    else if (item.id === "tacticalBag") extra = "Equip in the bag slot: +" + def.bonus + " bag slots.";
-    else if (item.id === "snareTrap") extra = "Accessory. Tap Place snare (bag) to set it on grass — it catches a rabbit for raw meat. Walk up to a set snare to recover it, or to collect the catch.";
-    else if (item.id === "trowel") extra = "Accessory. Farming prep — Mara at the farm would approve. Crops come later.";
-    else if (item.id === "paddedArmor") extra = "Armor slot: zombie bites deal 25% less damage and bleeding is half as likely.";
+    else if (item.id === "quiver") extra = "Equip in the accessory slot: arrows ride in the quiver (max " + QUIVER_CAP + ") and use no bag slot. Crafted at a workbench (4 planks + 2 cloth) — never loot.";
+    else if (item.id === "duffleBag") extra = "Equip in the bag slot: +" + def.bonus + " bag slots. Or dismantle it at a workbench for 1 cloth.";
+    else if (item.id === "tacticalBag") extra = "Equip in the bag slot: +" + def.bonus + " bag slots. Crafted at a workbench (3 cloth + 5 leather), or Mara's quest reward — never loot.";
+    else if (item.id === "snareTrap") extra = "Accessory, " + (item.dur || 3) + " of 3 catches left. Tap Place snare (bag) to set it on grass, then leave the area — rabbits won't come while you hover. A catch gives 1–2 raw meat + 1–2 hide and Hunter XP; it can also spring empty (reset it). Breaks after 3 catches. Dismantle at a workbench for 1 cloth.";
+    else if (item.id === "trowel") extra = "Accessory. Farming prep — Mara at the farm would approve. Crops come later. Dismantle at a workbench for 1 metal, or craft one for 5 metal.";
+    else if (item.id === "paddedArmor") extra = "Armor slot: zombie bites deal 25% less damage and bleeding is half as likely. Crafted at a workbench (5 cloth + 8 leather) — never loot.";
+    else if (item.id === "cloth") extra = "Only from dismantling duffle bags and snare traps at a workbench — cloth is never loot. Crafts tactical bags, quivers and padded armor.";
+    else if (item.id === "hide") extra = "From snared rabbits. Hang it on a drying rack (gear menu builds one: 3 logs + 6 planks) to turn it into leather over time — Hunter XP, faster at higher Hunter level.";
+    else if (item.id === "leather") extra = "Hide dried on a rack. Crafts tactical bags (5) and padded armor (8) at a workbench, with cloth.";
     else if (item.id === "gasCan") extra = "Holds " + GAS_CAN_CAP + " fuel (a tank is 100). By any vehicle, the steering-wheel menu siphons fuel into it or pours it into the tank — locked or not. Fill it free at the Maple Gas pumps. Currently " + Math.round(item.fuel || 0) + "/" + GAS_CAN_CAP + ".";
     else if (item.id === "metal") extra = "From dismantled vehicles. 3 metal crafts a lockpick; metal also repairs vehicle condition (steering-wheel menu).";
     else if (item.id === "springs") extra = "From Mechanic Lv5 dismantling. A spring unlocks a major vehicle repair when condition is under 35%.";
@@ -6151,7 +6274,8 @@
   function renderInvPanel(force) {
     if (!invUI.open) { invPanelEl.hidden = true; return; }
     var sig = invSignature() + "|" + invUI.mode + "|" +
-      JSON.stringify(invUI.sel) + "|" + (drivingCar ? 1 : 0);
+      JSON.stringify(invUI.sel) + "|" + (drivingCar ? 1 : 0) +
+      "|" + (typeof nearWorkbench === "function" && nearWorkbench() ? 1 : 0);
     if (!force && sig === invUI.sig && !invPanelEl.hidden) return;
     invUI.sig = sig;
     var trunkMode = invUI.mode === "trunk" && invUI.car && invUI.box;
@@ -6172,7 +6296,7 @@
     var twoHand = twoHandedCarried();
     invSubEl.textContent = invUI.mode === "perks"
       ? "1 point per skill level-up (Melee · Woodcutting · Shooting · " +
-        "Mechanic), earned " + perkPointsEarned() + " so far · respec " +
+        "Mechanic · Hunter), earned " + perkPointsEarned() + " so far · respec " +
         "at the workbench for " + RESPEC_METAL + " metal"
       : (trunkMode
         ? "Fuel " + Math.round(invUI.car.fuel) + "% · " +
@@ -6249,7 +6373,8 @@
           btn.innerHTML = pair[1] + "<small>" +
             (id ? itemDef(id).name +
               (kind === "bag" ? " · " + invCapacity() + " slots"
-               : id === "quiver" ? " · " + INV.quiverArrows + "/" + QUIVER_CAP + " arrows" : "")
+               : id === "quiver" ? " · " + INV.quiverArrows + "/" + QUIVER_CAP + " arrows"
+               : id === "snareTrap" ? " · " + (INV.accessoryDur || 3) + "/3 catches" : "")
              : "empty") + "</small>";
           if (id) bindAction(btn, function () {
             invUI.sel = { type: "equip", kind: kind };
@@ -6370,8 +6495,22 @@
             if (placeSnareHere(sel.index)) { invUI.sel = null; closeInvPanel(); }
             else renderInvPanel(true);
           }, "", !!drivingCar));
+        if (DISMANTLE_YIELD[item.id]) {
+          var dy = DISMANTLE_YIELD[item.id];
+          var atBench = typeof nearWorkbench === "function" && nearWorkbench();
+          invActionsEl.appendChild(actionButton(
+            atBench
+              ? "Dismantle → +" + dy.qty + " " + itemDef(dy.id).name.toLowerCase()
+              : "Dismantle at a workbench → +" + dy.qty + " " +
+                itemDef(dy.id).name.toLowerCase(),
+            function () {
+              if (dismantleGearAtBench(item.id)) invUI.sel = null;
+              renderInvPanel(true);
+            }, "", !!drivingCar || !atBench));
+        }
       } else if (sel && sel.type === "equip" && INV[sel.kind]) {
-        invInfoEl.textContent = itemInfoText(makeItem(INV[sel.kind], 1));
+        invInfoEl.textContent = itemInfoText(makeItem(INV[sel.kind], 1,
+          INV[sel.kind] === "snareTrap" ? { dur: INV.accessoryDur || 3 } : null));
         invActionsEl.appendChild(actionButton("Unequip", function () {
           if (unequipSlot(sel.kind)) invUI.sel = null;
           renderInvPanel(true);
@@ -6494,9 +6633,22 @@
     return "chop +" + Math.round(woodChopBonus(lv) * 100) +
       "% · bonus log " + Math.round(woodBonusLogChance(lv) * 100) + "%";
   }
+  function hunterLevel() { return skillLevel(G.hunterXP || 0); }
+  /* Hunter payoff: snares roll sooner and succeed more often,
+     hides dry faster. Yield quantity NEVER scales with Hunter. */
+  function hunterBenefitText(lv) {
+    lv = lv || hunterLevel();
+    return "snare success +" + Math.min(27, (lv - 1) * 4) +
+      "% · rolls " + Math.round((1 - Math.pow(0.9, lv - 1)) * 100) +
+      "% sooner · hides dry in ~" + Math.round(drySeconds(lv)) + "s";
+  }
+  function drySeconds(lv) {
+    return Math.max(28, 90 * Math.pow(0.88, Math.max(0, (lv || 1) - 1)));
+  }
   function addXP(kind, amt) {
     var key = kind === "melee" ? "meleeXP" : kind === "shoot" ? "shootXP"
-      : kind === "mechanic" ? "mechanicXP" : "woodXP";
+      : kind === "mechanic" ? "mechanicXP"
+      : kind === "hunter" ? "hunterXP" : "woodXP";
     var before = skillLevel(G[key]);
     G[key] += amt;
     var after = skillLevel(G[key]);
@@ -6513,7 +6665,9 @@
               (after >= 5 ? " + a chance of metal springs" : "") +
               " · lockpick success " +
               Math.round(lockpickChance(after) * 100) + "% · repairs restore more."
-            : "Woodcutting level " + after + "! " + woodBenefitText(after)) + perkNote);
+            : kind === "hunter"
+              ? "Hunter level " + after + "! " + hunterBenefitText(after)
+              : "Woodcutting level " + after + "! " + woodBenefitText(after)) + perkNote);
       tone(660, 660, 0.1, "sine", 0.08);
       tone(880, 880, 0.12, "sine", 0.08, 0.11);
       tone(1174, 1174, 0.18, "sine", 0.08, 0.23);
@@ -6523,7 +6677,7 @@
   /* ================================================================
      DEAD TOWN — Phase 11 perks
      One perk point per skill level-up in ANY skill (Melee,
-     Woodcutting, Shooting, Mechanic), retroactive: points earned
+     Woodcutting, Shooting, Mechanic, Hunter), retroactive: points earned
      are simply the levels already gained, so an existing survivor
      logs in with points waiting. Twelve perks, four branches,
      one point each. Spend them behind the backpack (Perks);
@@ -6558,7 +6712,8 @@
   function hasPerk(id) { return !!(G.perks && G.perks[id]); }
   function perkPointsEarned() {
     return (skillLevel(G.meleeXP) - 1) + (skillLevel(G.woodXP) - 1) +
-      (skillLevel(G.shootXP) - 1) + (skillLevel(G.mechanicXP) - 1);
+      (skillLevel(G.shootXP) - 1) + (skillLevel(G.mechanicXP) - 1) +
+      (skillLevel(G.hunterXP || 0) - 1);
   }
   function perkPointsSpent() {
     return PERKS.filter(function (pk) { return hasPerk(pk.id); }).length;
@@ -6573,7 +6728,7 @@
     if (!def || hasPerk(id)) return false;
     if (perkPointsAvailable() <= 0) {
       toast("No perk points — level any skill (Melee, Woodcutting, " +
-        "Shooting, Mechanic) to earn one");
+        "Shooting, Mechanic, Hunter) to earn one");
       tone(240, 190, 0.1, "square", 0.05);
       return false;
     }
@@ -6648,7 +6803,8 @@
     return slots.map(function (it) {
       if (!it) return null;
       var o = { id: it.id, qty: it.qty };
-      if (it.id === "toolSet" || it.id === "lockpick") o.dur = it.dur;
+      if (it.id === "toolSet" || it.id === "lockpick" ||
+          it.id === "snareTrap") o.dur = it.dur;
       if (it.id === "gasCan") o.fuel = Math.round(it.fuel || 0);
       return o;
     });
@@ -6665,6 +6821,8 @@
         out[i].dur = Math.max(1, Math.min(3, Math.floor(Number(it.dur)) || 3));
       if (it.id === "lockpick")
         out[i].dur = Math.max(1, Math.min(5, Math.floor(Number(it.dur)) || 5));
+      if (it.id === "snareTrap")
+        out[i].dur = Math.max(1, Math.min(3, Math.floor(Number(it.dur)) || 3));
       if (it.id === "gasCan")
         out[i].fuel = Math.max(0, Math.min(GAS_CAN_CAP,
           Math.floor(Number(it.fuel)) || 0));
@@ -6676,13 +6834,25 @@
     try {
       syncCounts();
       var data = {
-        v: 12, day: G.day, mechanicXP: G.mechanicXP,
+        v: 13, day: G.day, mechanicXP: G.mechanicXP,
+        hunterXP: G.hunterXP || 0,
         quest: { stage: QUEST.stage, kills: QUEST.kills, met: !!QUEST.met },
         snares: SNARES.map(function (sn) {
           return { x: Math.round(sn.x * 10) / 10,
                    z: Math.round(sn.z * 10) / 10,
                    angle: Math.round(sn.angle * 100) / 100,
-                   state: sn.state, timer: Math.round(sn.timer) };
+                   state: sn.state, timer: Math.round(sn.timer),
+                   uses: sn.uses || 3, ownerLv: sn.ownerLv || 1,
+                   meat: sn.meat || 0, hide: sn.hide || 0 };
+        }),
+        racks: DRYING_RACKS.map(function (r) {
+          return { x: Math.round(r.x * 10) / 10,
+                   z: Math.round(r.z * 10) / 10,
+                   angle: Math.round(r.angle * 100) / 100,
+                   drying: r.drying.map(function (t) {
+                     return Math.round(t);
+                   }),
+                   ready: r.ready || 0 };
         }),
         seenSpecials: G.seenSpecials,
         perks: G.perks, bleeding: !!G.bleeding, ambVol: G.ambVol,
@@ -6695,7 +6865,8 @@
         inv: {
           slots: serializeSlots(INV.slots),
           bag: INV.bag, armor: INV.armor, accessory: INV.accessory,
-          quiverArrows: INV.quiverArrows
+          quiverArrows: INV.quiverArrows,
+          accessoryDur: INV.accessoryDur || 0
         },
         storageBoxes: storageBoxes.map(function (b) {
           var o = { x: Math.round(b.x * 10) / 10, z: Math.round(b.z * 10) / 10,
@@ -6873,6 +7044,7 @@
       }
       G.day = num(d.day, 1, 9999, 1);
       G.mechanicXP = num(d.mechanicXP, 0, 999999, 0);
+      G.hunterXP = num(d.hunterXP, 0, 999999, 0);
       if (d.seenSpecials && typeof d.seenSpecials === "object") {
         G.seenSpecials = {
           runner: !!d.seenSpecials.runner,
@@ -6905,6 +7077,7 @@
         QUEST.met = !!d.quest.met;
       }
       if (Array.isArray(d.snares)) savedSnares = d.snares;
+      if (Array.isArray(d.racks)) savedRacks = d.racks;
       if (Array.isArray(d.trees)) {
         d.trees.slice(0, 400).forEach(function (sv) {
           if (!sv) return;
@@ -6941,6 +7114,8 @@
           ITEMS[d.inv.accessory].slot === "accessory" ? d.inv.accessory : null;
         INV.quiverArrows = INV.accessory === "quiver"
           ? num(d.inv.quiverArrows, 0, QUIVER_CAP, 0) : 0;
+        INV.accessoryDur = INV.accessory === "snareTrap"
+          ? num(d.inv.accessoryDur, 1, 3, 3) : 0;
         /* keep every saved item even if a bag bonus ever shrinks:
            over-capacity slots compact, nothing is dropped */
         INV.slots = deserializeSlots(d.inv.slots,
@@ -7059,11 +7234,19 @@
           "ambience lives in the gear menu.";
       }
       if ((Number(d.v) || 0) === 11 && !migrationToast) {
-        migrationToast = "Phase 13: gear + first survivor — duffle/tactical bags, " +
-          "quiver, padded armor, snare traps and trowels now spawn where they " +
-          "belong (houses, hardware, clinic, farm). Mara has moved into the " +
-          "farmhouse and tends the farm stand — she has work for you, and " +
-          "Biscuit already adores her.";
+        migrationToast = "Phase 13: gear + first survivor — duffle bags, snare " +
+          "traps and trowels loot where they belong; tactical bag, quiver and " +
+          "padded armor are workbench crafts (cloth from dismantling, leather " +
+          "from dried rabbit hides). Mara has moved into the farmhouse and " +
+          "tends the farm stand — she has work for you, and Biscuit adores her.";
+      }
+      if ((Number(d.v) || 0) === 12 && !migrationToast) {
+        migrationToast = "Gear economy update: tactical bag, quiver and padded " +
+          "armor are no longer loot — craft them at a workbench (cloth from " +
+          "dismantling duffles/snares, leather from rabbit hides dried on a " +
+          "rack; gear menu builds the rack, 3 logs + 6 planks). Snares catch " +
+          "3 rabbits then break, give hide + Hunter XP, and need you to leave " +
+          "the area. Gear you already own stays yours.";
       }
       lastSavedJson = raw;
     } catch (e) { /* corrupted/blocked save: start fresh */ }
@@ -7168,7 +7351,9 @@
       (G.hasPistol || G.hasShotgun || G.hasBow || G.shootXP > 0
         ? " · Shoot Lv" + skillLevel(G.shootXP) + " " + G.shootXP + "xp" : "") +
       (G.mechanicXP > 0 || bestToolSet() || bestLockpick()
-        ? " · Mech Lv" + skillLevel(G.mechanicXP) + " " + G.mechanicXP + "xp" : ""));
+        ? " · Mech Lv" + skillLevel(G.mechanicXP) + " " + G.mechanicXP + "xp" : "") +
+      ((G.hunterXP || 0) > 0 || G.hide > 0 || G.leather > 0
+        ? " · Hunt Lv" + hunterLevel() + " " + (G.hunterXP || 0) + "xp" : ""));
     setText(woodLine, "Wood: " + woodBenefitText() +
       " · Perks " + perkPointsSpent() + " learned" +
       (perkPointsAvailable() > 0
@@ -9544,13 +9729,22 @@
       kind: "snareCollect", snare: snareNear,
       dist: Math.hypot(snareNear.x - P.x, snareNear.z - P.z),
       btn: "COLLECT",
-      cue: "<b>E / COLLECT</b> — snare caught a rabbit! Raw meat ×2",
+      cue: "<b>E / COLLECT</b> — snare caught a rabbit! Raw meat ×" +
+        (snareNear.meat || 2) + " · Hide ×" + (snareNear.hide || 1),
+      enabled: true
+    } : snareNear.state === "sprung" ? {
+      kind: "snareReset", snare: snareNear,
+      dist: Math.hypot(snareNear.x - P.x, snareNear.z - P.z),
+      btn: "RESET",
+      cue: "<b>E / RESET</b> — snare sprung empty · reset it (" +
+        (snareNear.uses || 3) + " catches left), then leave the area",
       enabled: true
     } : {
       kind: "snareRecover", snare: snareNear,
       dist: Math.hypot(snareNear.x - P.x, snareNear.z - P.z) + 3,
       btn: "SNARE",
-      cue: "<b>E / SNARE</b> — your set snare · recover it, or leave it hunting",
+      cue: "<b>E / SNARE</b> — your set snare (" + (snareNear.uses || 3) +
+        " catches left) · recover it, or leave the area so it can hunt",
       enabled: true
     });
     var dogDist = Math.hypot(DOG.x - P.x, DOG.z - P.z);
@@ -9599,6 +9793,9 @@
       var fire = (typeof nearestCampfire === "function")
         ? nearestCampfire(3.4, false) : null;
       if (fire && !zoneOf(P.x, P.z)) { openMenu("fire", fire); return; }
+      var rack = (typeof nearestRack === "function")
+        ? nearestRack(3.4) : null;
+      if (rack) { openMenu("rack", null, rack); return; }
       toast("Nothing here — doors, amber loot markers, trees for logs");
       return;
     }
@@ -9616,6 +9813,7 @@
     else if (it.kind === "feed") feedDog();
     else if (it.kind === "talk") openMaraDialogue();
     else if (it.kind === "snareCollect") collectSnare(it.snare);
+    else if (it.kind === "snareReset") resetSnare(it.snare);
     else if (it.kind === "snareRecover") recoverSnare(it.snare);
     else boardBarricade();
   }
@@ -11177,10 +11375,24 @@
           mmX(rp.x), mmY(rp.z) + 2.8);
       });
     }
+    /* drying racks (hide frames; gold dot = leather ready) */
+    if (typeof DRYING_RACKS !== "undefined" && DRYING_RACKS) {
+      DRYING_RACKS.forEach(function (r) {
+        g.fillStyle = "#8a6a4a";
+        g.strokeStyle = "rgba(24,30,38,.7)"; g.lineWidth = 1.2;
+        g.fillRect(mmX(r.x) - 4, mmY(r.z) - 3, 8, 6);
+        g.strokeRect(mmX(r.x) - 4, mmY(r.z) - 3, 8, 6);
+        if (r.ready > 0) {
+          g.fillStyle = "#ffd166";
+          g.beginPath(); g.arc(mmX(r.x), mmY(r.z), 2, 0, Math.PI * 2); g.fill();
+        }
+      });
+    }
     /* Phase 13: snares (wire loops), Mara, quest marker */
     if (typeof SNARES !== "undefined" && SNARES) {
       SNARES.forEach(function (sn) {
-        g.strokeStyle = sn.state === "caught" ? "#ffd166" : "rgba(255,247,234,.8)";
+        g.strokeStyle = sn.state === "caught" ? "#ffd166"
+          : sn.state === "sprung" ? "#e87a2e" : "rgba(255,247,234,.8)";
         g.lineWidth = 1.6;
         g.beginPath(); g.arc(mmX(sn.x), mmY(sn.z), 3.6, 0, Math.PI * 2); g.stroke();
         if (sn.state === "caught") {
@@ -11980,9 +12192,13 @@
 
   /* ================================================================
      DEAD TOWN — Phase 13: gear + first survivor
-     Bags/quiver/armor/snare/trowel spawn as logical loot (houses,
-     hardware, garage, clinic, farm) and show on the body. Snares
-     are placeable and catch rabbits for raw meat. Mara lives at
+     Kevin's economy: duffle bags, snare traps and trowels spawn
+     as logical loot (houses, hardware, farm); tactical bag,
+     quiver and padded armor are workbench crafts only (cloth
+     from dismantling, leather from hides dried on a rack).
+     Snares are placeable, need the area left clear, roll RNG to
+     catch rabbits (meat + hide, Hunter XP), spring empty on a
+     miss, and break after 3 catches. Mara lives at
      the farmhouse, tends the farm stand, flees zombies indoors,
      and gives the first quest chain: clear 5 zombies near the
      barn, fetch 3 bandages, earn a tactical bag. Host/solo
@@ -12067,45 +12283,59 @@
       }
     });
   }
-  /* duffle bags in houses (+3 slots) */
+  /* duffle bags in houses (+3 slots; dismantle for cloth) */
   gearContainer("duffleBag", 14.35, 0.06, -10.45, 0.4, "Bedroom gym duffle",
-    14.35, -9.8, "Duffle bag — equip it in your bag for +3 slots (8 total), worn across your back");
+    14.35, -9.8, "Duffle bag — equip it in your bag for +3 slots (8 total), worn across your back. Or dismantle it at a workbench for 1 cloth");
   gearContainer("duffleBag", -1.3, 0.06, 18.7, -0.3, "Oak Street house duffle",
-    -1.3, 19.4, "Duffle bag — equip it in your bag for +3 slots (8 total)");
+    -1.3, 19.4, "Duffle bag — equip it in your bag for +3 slots (8 total), or dismantle it at a workbench for 1 cloth");
   gearContainer("duffleBag", -37.4, 0.06, -84.7, 0.9, "Pine Street house duffle",
-    -37.4, -83.9, "Duffle bag — equip it in your bag for +3 slots (8 total)");
-  /* tactical bags at the garage + hardware (+5 slots) */
-  gearContainer("tacticalBag", -15.7, 1.06, -92.35, 0.2, "Garage bench tactical bag",
-    -15.7, -91.25, "Tactical bag — equip it in your bag for +5 slots (10 total), pouches and all");
-  gearContainer("tacticalBag", 23.6, 1.2, -119.6, -0.25, "Hardware counter tactical bag",
-    23.6, -118.6, "Tactical bag — equip it in your bag for +5 slots (10 total)");
-  /* quivers at the farmhouse + hardware (25 arrows, slot-free) */
-  gearContainer("quiver", -23.9, 0.06, -43.45, 0.15, "Farmhouse door quiver",
-    -23.9, -43.1, "Quiver — equip it (accessory slot) and 25 arrows ride slot-free on your back");
-  gearContainer("quiver", 13.9, 1.35, -125.55, 0.5, "Hardware sporting quiver",
-    15.15, -125.4, "Quiver — equip it (accessory slot) and 25 arrows ride slot-free");
-  /* padded armor at the clinic + hardware (-25% bite, half bleeding) */
-  gearContainer("paddedArmor", -30.55, 0.35, 24.25, 0.3, "Clinic padded jacket",
-    -30.45, 23.25, "Padded armor — equip it (armor slot): bites hurt 25% less, bleeding half as likely");
-  gearContainer("paddedArmor", 13.4, 0.06, -119.25, -0.2, "Hardware padded jacket",
-    13.4, -118.45, "Padded armor — equip it (armor slot): bites hurt 25% less, bleeding half as likely");
-  /* snares at the barn bench + hardware */
+    -37.4, -83.9, "Duffle bag — equip it in your bag for +3 slots (8 total), or dismantle it at a workbench for 1 cloth");
+  /* Tactical bag / quiver / padded armor are NOT loot (Kevin's
+     economy): workbench crafts from cloth + leather, and the
+     tactical bag is also Mara's quest reward. No containers. */
+  /* snares at the barn bench + hardware (loot only, 3 catches) */
   gearContainer("snareTrap", 22.9, 1.06, -51.3, 0.2, "Barn bench snare trap",
-    22.9, -50.3, "Snare trap — open your bag and tap Place snare on grass; it catches rabbits for raw meat");
+    22.9, -50.3, "Snare trap — place it on grass, leave the area, and check back: rabbits give raw meat + hide. 3 catches in it, then it breaks");
   gearContainer("snareTrap", 22.1, 1.35, -125.55, 0.4, "Hardware snare trap",
-    20.85, -125.4, "Snare trap — open your bag and tap Place snare on grass; rabbits beware");
+    20.85, -125.4, "Snare trap — place it on grass, leave the area, and check back: rabbits give raw meat + hide. 3 catches in it, then it breaks");
   /* trowels at the farmhouse porch + hardware garden display */
   gearContainer("trowel", -28.6, 0.32, -41.05, 0.3, "Farmhouse porch trowel",
-    -28.6, -40.45, "Trowel — farming prep, rides your hip when equipped (accessory slot)");
+    -28.6, -40.45, "Trowel — farming prep, rides your hip when equipped (accessory slot). Dismantles to 1 metal at a workbench");
   gearContainer("trowel", 18, 0.55, -126.3, -0.4, "Hardware garden trowel",
-    18, -125.45, "Trowel — farming prep, rides your hip when equipped (accessory slot)");
+    18, -125.45, "Trowel — farming prep, rides your hip when equipped (accessory slot). Dismantles to 1 metal at a workbench");
 
-  /* ---------- snare traps ---------- */
-  function snareCatchSeconds(x, z) {
-    var farm = z < -19 && z > -56, park = z > 38;
-    return (farm || park) ? 30 + Math.random() * 30 : 50 + Math.random() * 40;
+  /* ---------- snare traps ----------
+     Kevin's rules: loot only, 3 catches then it breaks. Place it,
+     leave the area (the timer pauses while anyone hovers), then
+     an RNG roll decides: caught (1–2 raw meat + 1–2 hide, rolled
+     at catch time so the cue shows exact amounts) or sprung
+     empty (reset it, no use spent). Hunter level only makes
+     rolls come sooner and succeed more often — never quantity.
+     The setter's Hunter level drives the trap; whoever collects
+     earns the Hunter XP. Host/solo simulates; guests ask. */
+  var SNARE_CLEAR_RADIUS = 14;
+  function snareGoodGround(x, z) {
+    return (z < -19 && z > -56) || z > 38;   /* farm fields / park */
   }
-  function buildSnare(x, z, angle, state, timer) {
+  function snareInterval(x, z, lv) {
+    var base = snareGoodGround(x, z)
+      ? 30 + Math.random() * 30 : 50 + Math.random() * 40;
+    return base * Math.max(0.45, Math.pow(0.9, Math.max(0, (lv || 1) - 1)));
+  }
+  function snareChance(x, z, lv) {
+    var base = snareGoodGround(x, z) ? 0.65 : 0.5;
+    return Math.min(0.92, base + 0.04 * Math.max(0, (lv || 1) - 1));
+  }
+  function syncSnareVisual(sn) {
+    if (sn.rabbit) sn.rabbit.visible = sn.state === "caught";
+    if (sn.loop) {
+      var sprung = sn.state === "sprung";
+      sn.loop.scale.set(sprung ? 0.62 : 1, sprung ? 0.62 : 1, 1);
+      sn.loop.position.y = sprung ? 0.04 : 0.07;
+    }
+  }
+  function buildSnare(x, z, angle, state, timer, opts) {
+    opts = opts || {};
     var g = new THREE.Group();
     g.position.set(x, groundYAt(x, z), z); g.rotation.y = angle || 0;
     world.add(g);
@@ -12139,13 +12369,23 @@
       ball(rabbit, 0.11, fur, lx * 2.2, 0.12, -0.18, 1, 0.6, 1.5);
     });
     ball(rabbit, 0.11, furLight, 0, 0.38, -0.38);
-    rabbit.visible = state === "caught";
+    var ownerLv = Math.max(1, Math.min(20, Math.floor(opts.ownerLv) || 1));
     var sn = {
-      x: x, z: z, angle: angle || 0, state: state || "set",
-      timer: timer == null ? snareCatchSeconds(x, z) : timer,
-      group: g, rabbit: rabbit,
+      x: x, z: z, angle: angle || 0,
+      state: ["set", "caught", "sprung"].indexOf(state) >= 0 ? state : "set",
+      timer: timer == null ? snareInterval(x, z, ownerLv) : timer,
+      uses: Math.max(1, Math.min(3, Math.floor(opts.uses) || 3)),
+      ownerLv: ownerLv,
+      meat: Math.max(0, Math.min(2, Math.floor(opts.meat) || 0)),
+      hide: Math.max(0, Math.min(2, Math.floor(opts.hide) || 0)),
+      group: g, rabbit: rabbit, loop: loop,
       bornAt: typeof elapsed !== "undefined" ? elapsed : 0
     };
+    if (sn.state === "caught" && !sn.meat) {
+      sn.meat = 1 + Math.floor(Math.random() * 2);
+      sn.hide = 1 + Math.floor(Math.random() * 2);
+    }
+    syncSnareVisual(sn);
     SNARES.push(sn);
     return sn;
   }
@@ -12161,6 +12401,20 @@
       if (d < bestD) { bestD = d; best = sn; }
     });
     return best;
+  }
+  function snareAreaClear(sn) {
+    if (Math.hypot(sn.x - P.x, sn.z - P.z) < SNARE_CLEAR_RADIUS)
+      return false;
+    if (COOP && COOP.mode === "host") {
+      var clear = true;
+      Object.keys(COOP.guests).forEach(function (id) {
+        var st = COOP.guests[id].state;
+        if (st && Math.hypot(sn.x - st.x, sn.z - st.z) < SNARE_CLEAR_RADIUS)
+          clear = false;
+      });
+      return clear;
+    }
+    return true;
   }
   function placeSnareHere(slotIndex) {
     ensureAudio();
@@ -12186,60 +12440,100 @@
       return Math.hypot(sn.x - x, sn.z - z) < 3;
     });
     if (crowded) { toast("Too close to another snare — spread them out"); return false; }
-    if (fromEquip) INV.accessory = null;
+    var uses = fromEquip ? (INV.accessoryDur || 3)
+      : (INV.slots[slotIndex].dur || 3);
+    if (fromEquip) { INV.accessory = null; INV.accessoryDur = 0; }
     else INV.slots[slotIndex] = null;
     syncCounts(); syncWeaponVisual();
-    buildSnare(x, z, P.angle, "set");
+    buildSnare(x, z, P.angle, "set", null,
+      { uses: uses, ownerLv: hunterLevel() });
     if (COOP && COOP.mode === "guest")
-      coopSend({ t: "snare", act: "place", x: x, z: z, angle: P.angle });
+      coopSend({ t: "snare", act: "place", x: x, z: z, angle: P.angle,
+                 uses: uses, hunterLv: hunterLevel() });
     tone(420, 640, 0.1, "sine", 0.06);
-    toast("Snare set — wire loop, carrot bait. Check back in a bit; " +
-      "a gold loop on the minimap means dinner");
+    toast("Snare set (" + uses + " catches in it) — now leave the area; " +
+      "rabbits won't come while you hover. " +
+      (snareGoodGround(x, z) ? "Good ground: farm/park rabbits are plentiful."
+        : "Farm fields and the park catch better than town grass."));
     updateHUD(); saveGame();
     return true;
   }
-  function grantSnareCatch() {
-    var room = FOOD_CAP - foodTotal();
-    var take = Math.min(2, Math.max(0, room));
-    if (take <= 0) {
-      toast("Food pack full (" + FOOD_CAP + "/" + FOOD_CAP +
-        ") — eat something, then collect the rabbit");
-      return 0;
-    }
-    G.rawFood += take;
-    toast("Rabbit! Raw meat ×" + take + " — cook it at a campfire, " +
-      "or Biscuit would love it raw. Snare reset.");
+  function grantSnareCatch(meat, hide, broke) {
+    meat = Math.max(1, Math.min(2, Math.floor(meat) || 1));
+    hide = Math.max(1, Math.min(2, Math.floor(hide) || 1));
+    G.rawFood += meat;
+    addItem("hide", hide);
+    addXP("hunter", 30);
+    toast("Rabbit! Raw meat ×" + meat + " · Hide ×" + hide +
+      " · +30 Hunter XP (Lv" + hunterLevel() + "). " +
+      (broke ? "That was the snare's last catch — it broke."
+        : "Snare reset — leave the area again. ") +
+      "Cook the meat at a campfire; dry the hide on a rack for leather.");
     tone(620, 880, 0.12, "sine", 0.07);
     DOG.wag = Math.max(DOG.wag, 2);
     updateHUD(); saveGame();
-    return take;
+    return true;
+  }
+  function snareCollectBlocked(sn) {
+    var meat = sn.meat || 2, hide = sn.hide || 1;
+    if (FOOD_CAP - foodTotal() < meat) {
+      toast("Food pack too full for raw meat ×" + meat + " (" +
+        foodTotal() + "/" + FOOD_CAP + ") — eat something, then collect");
+      return true;
+    }
+    if (!canAddItem("hide", hide)) {
+      bagFullToast("make room for hide ×" + hide + " before collecting");
+      return true;
+    }
+    return false;
   }
   function collectSnare(sn) {
     ensureAudio();
     if (!sn || sn.state !== "caught" || G.dead || drivingCar) return false;
-    if (FOOD_CAP - foodTotal() <= 0) { grantSnareCatch(); return false; }
+    if (snareCollectBlocked(sn)) return false;
     if (COOP && COOP.mode === "guest") {
       coopSend({ t: "snare", act: "collect", x: sn.x, z: sn.z });
-      return true;   /* host resets it; the ack grants the meat */
+      return true;   /* host spends a use; the ack grants meat + hide */
     }
-    sn.state = "set";
-    sn.timer = snareCatchSeconds(sn.x, sn.z);
-    sn.rabbit.visible = false;
-    grantSnareCatch();
+    var meat = sn.meat || 1, hide = sn.hide || 1;
+    sn.uses = Math.max(0, (sn.uses || 3) - 1);
+    var broke = sn.uses <= 0;
+    if (broke) removeSnare(sn);
+    else {
+      sn.state = "set"; sn.meat = 0; sn.hide = 0;
+      sn.timer = snareInterval(sn.x, sn.z, sn.ownerLv);
+      syncSnareVisual(sn);
+    }
+    grantSnareCatch(meat, hide, broke);
     saveGame();
+    return true;
+  }
+  function resetSnare(sn) {
+    ensureAudio();
+    if (!sn || sn.state !== "sprung" || G.dead || drivingCar) return false;
+    sn.state = "set";
+    sn.timer = snareInterval(sn.x, sn.z, sn.ownerLv);
+    syncSnareVisual(sn);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "snare", act: "reset", x: sn.x, z: sn.z });
+    tone(420, 640, 0.1, "sine", 0.06);
+    toast("Snare reset (" + (sn.uses || 3) +
+      " catches left) — leave the area and check back");
+    updateHUD(); saveGame();
     return true;
   }
   function recoverSnare(sn) {
     ensureAudio();
-    if (!sn || G.dead || drivingCar) return false;
+    if (!sn || sn.state === "caught" || G.dead || drivingCar) return false;
     if (!canAddItem("snareTrap", 1)) { bagFullToast("make room to recover the snare"); return false; }
     if (COOP && COOP.mode === "guest") {
       coopSend({ t: "snare", act: "recover", x: sn.x, z: sn.z });
-      return true;   /* ack returns the trap to the bag */
+      return true;   /* ack returns the trap (with its uses) to the bag */
     }
+    var uses = sn.uses || 3;
     removeSnare(sn);
-    addItem("snareTrap", 1);
-    toast("Snare recovered — back in your bag");
+    addItem("snareTrap", 1, { dur: uses });
+    toast("Snare recovered — back in your bag (" + uses + " catches left)");
     tone(520, 380, 0.09, "sine", 0.05);
     updateHUD(); saveGame();
     return true;
@@ -12254,7 +12548,10 @@
       if (SNARES.some(function (sn) {
         return Math.hypot(sn.x - x, sn.z - z) < 1.5;
       })) return;
-      buildSnare(x, z, coopClamp(msg.angle, -7, 7, 0), "set");
+      buildSnare(x, z, coopClamp(msg.angle, -7, 7, 0), "set", null, {
+        uses: Math.max(1, Math.min(3, Math.floor(msg.uses) || 3)),
+        ownerLv: Math.max(1, Math.min(20, Math.floor(msg.hunterLv) || 1))
+      });
       toast(g.name + " set a snare");
       saveGame();
       return;
@@ -12265,26 +12562,43 @@
     });
     if (!sn) return;
     if (msg.act === "collect" && sn.state === "caught") {
-      sn.state = "set";
-      sn.timer = snareCatchSeconds(sn.x, sn.z);
-      sn.rabbit.visible = false;
-      coopSendTo(id, { t: "snareAck", act: "collect" });
-      toast(g.name + " collected a rabbit from a snare");
+      var meat = sn.meat || 1, hide = sn.hide || 1;
+      sn.uses = Math.max(0, (sn.uses || 3) - 1);
+      var broke = sn.uses <= 0;
+      if (broke) removeSnare(sn);
+      else {
+        sn.state = "set"; sn.meat = 0; sn.hide = 0;
+        sn.timer = snareInterval(sn.x, sn.z, sn.ownerLv);
+        syncSnareVisual(sn);
+      }
+      coopSendTo(id, { t: "snareAck", act: "collect",
+                       meat: meat, hide: hide, broke: broke });
+      toast(g.name + " collected a rabbit from a snare" +
+        (broke ? " — the snare broke" : ""));
       saveGame();
-    } else if (msg.act === "recover") {
+    } else if (msg.act === "reset" && sn.state === "sprung") {
+      sn.state = "set";
+      sn.timer = snareInterval(sn.x, sn.z, sn.ownerLv);
+      syncSnareVisual(sn);
+      saveGame();
+    } else if (msg.act === "recover" && sn.state !== "caught") {
+      var uses = sn.uses || 3;
       removeSnare(sn);
-      coopSendTo(id, { t: "snareAck", act: "recover" });
+      coopSendTo(id, { t: "snareAck", act: "recover", uses: uses });
       saveGame();
     }
   }
   function guestSnareAck(msg) {
-    if (msg.act === "collect") grantSnareCatch();
+    if (msg.act === "collect") grantSnareCatch(msg.meat, msg.hide, !!msg.broke);
     else if (msg.act === "recover") {
-      if (addItem("snareTrap", 1)) toast("Snare recovered — back in your bag");
+      var uses = Math.max(1, Math.min(3, Math.floor(msg.uses) || 3));
+      if (addItem("snareTrap", 1, { dur: uses }))
+        toast("Snare recovered — back in your bag (" + uses + " catches left)");
       updateHUD(); saveGame();
     }
   }
-  /* guest: reconcile snares from the host snapshot */
+  /* guest: reconcile snares from the host snapshot
+     [x, z, stateCode, timer, uses, meat, hide] */
   function coopApplySnares(list) {
     if (!Array.isArray(list)) return;
     var matched = [];
@@ -12292,15 +12606,20 @@
       if (!Array.isArray(ss)) return;
       var x = coopClamp(ss[0], BOUNDS.minX, BOUNDS.maxX, 0);
       var z = coopClamp(ss[1], BOUNDS.minZ, BOUNDS.maxZ, 0);
+      var state = ss[2] === 1 ? "caught" : ss[2] === 2 ? "sprung" : "set";
       var found = null;
       SNARES.forEach(function (sn) {
         if (Math.hypot(sn.x - x, sn.z - z) < 1.6) found = sn;
       });
-      if (!found) found = buildSnare(x, z, 0, ss[2] ? "caught" : "set",
-        coopClamp(ss[3], 0, 300, 60));
-      found.state = ss[2] ? "caught" : "set";
+      if (!found) found = buildSnare(x, z, 0, state,
+        coopClamp(ss[3], 0, 300, 60),
+        { uses: ss[4], meat: ss[5], hide: ss[6] });
+      found.state = state;
       found.timer = coopClamp(ss[3], 0, 300, found.timer);
-      found.rabbit.visible = found.state === "caught";
+      found.uses = Math.max(1, Math.min(3, Math.floor(ss[4]) || found.uses || 3));
+      found.meat = Math.max(0, Math.min(2, Math.floor(ss[5]) || 0));
+      found.hide = Math.max(0, Math.min(2, Math.floor(ss[6]) || 0));
+      syncSnareVisual(found);
       matched.push(found);
     });
     for (var i = SNARES.length - 1; i >= 0; i--) {
@@ -12318,8 +12637,382 @@
           z < BOUNDS.minZ || z > BOUNDS.maxZ) return;
       if (zoneOf(x, z) || onRoad(x, z)) return;
       buildSnare(x, z, Number(sv.angle) || 0,
-        sv.state === "caught" ? "caught" : "set",
-        Math.max(5, Math.min(300, Number(sv.timer) || 60)));
+        ["set", "caught", "sprung"].indexOf(sv.state) >= 0 ? sv.state : "set",
+        Math.max(5, Math.min(300, Number(sv.timer) || 60)),
+        { uses: sv.uses, ownerLv: sv.ownerLv, meat: sv.meat, hide: sv.hide });
+    });
+  }
+
+  /* ---------- drying racks ----------
+     Kevin's rules: build for 3 logs + 6 planks (gear menu),
+     placeable outdoors like a campfire. Hang rabbit hides; each
+     dries into leather over time (parallel, capacity 6 total),
+     faster at higher Hunter level. Collecting leather grants
+     +15 Hunter XP per hide. Host/solo runs the timers; guests
+     build/load/collect/dismantle through the host. */
+  var RACK_CAPACITY = 6, RACK_MAX = 4;
+  var rackSignTex = null;
+  function syncRackVisual(rack) {
+    rack.hideMeshes.forEach(function (m, i) {
+      m.visible = i < rack.drying.length;
+    });
+    rack.leatherMeshes.forEach(function (m, i) {
+      m.visible = i >= rack.drying.length &&
+        i < rack.drying.length + (rack.ready || 0);
+    });
+  }
+  function buildRack(x, z, angle, drying, ready) {
+    var g = new THREE.Group();
+    g.position.set(x, groundYAt(x, z), z); g.rotation.y = angle || 0;
+    world.add(g);
+    var wood = mat(0x8a6a4a, 0.92), woodDark = mat(0x6b4a3a, 0.92);
+    /* A-frame legs + two hanging bars */
+    [-0.85, 0.85].forEach(function (lx) {
+      [-1, 1].forEach(function (side) {
+        var leg = cyl(g, 0.045, 0.055, 1.85, woodDark, lx, 0.85, side * 0.3, 8);
+        leg.rotation.x = side * 0.34;
+      });
+      var brace = cyl(g, 0.03, 0.03, 0.72, wood, lx, 0.55, 0, 7);
+      brace.rotation.x = Math.PI / 2;
+    });
+    [1.62, 1.08].forEach(function (ly) {
+      var bar = cyl(g, 0.04, 0.04, 2.0, wood, 0, ly, 0, 9);
+      bar.rotation.z = Math.PI / 2;
+    });
+    if (!rackSignTex)
+      rackSignTex = signTex(["DRYING RACK"], "#4a3a2c", "#f2ecd8", "#c09a66", 640, 150);
+    plane(g, 1.15, 0.27, new THREE.MeshStandardMaterial({
+      map: rackSignTex, roughness: 0.85
+    }), 0, 0.34, 0.46).castShadow = false;
+    /* hanging slots: pale hide while drying, dark leather when ready */
+    var hideMeshes = [], leatherMeshes = [];
+    for (var i = 0; i < RACK_CAPACITY; i++) {
+      var row = i < 3 ? 0 : 1;
+      var lx2 = (i % 3 - 1) * 0.58;
+      var ly2 = row === 0 ? 1.62 : 1.08;
+      var hide = box(g, 0.44, 0.52, 0.035, mat(0xd9c4a3, 0.96),
+        lx2, ly2 - 0.28, 0.03);
+      hide.rotation.z = (i % 2 ? 0.05 : -0.04);
+      hide.visible = false;
+      hideMeshes.push(hide);
+      var leather = box(g, 0.44, 0.52, 0.035, mat(0x8a5a34, 0.9),
+        lx2, ly2 - 0.28, 0.03);
+      leather.rotation.z = hide.rotation.z;
+      leather.visible = false;
+      leatherMeshes.push(leather);
+    }
+    var sideways = Math.abs(Math.sin(angle || 0)) > 0.5;
+    var rack = {
+      x: x, z: z, angle: angle || 0, group: g,
+      drying: (drying || []).slice(0, RACK_CAPACITY),
+      ready: Math.max(0, Math.min(RACK_CAPACITY, Math.floor(ready) || 0)),
+      hideMeshes: hideMeshes, leatherMeshes: leatherMeshes,
+      collider: collideBox(x, z, sideways ? 0.55 : 1.05, sideways ? 1.05 : 0.55),
+      bornAt: typeof elapsed !== "undefined" ? elapsed : 0
+    };
+    if (rack.drying.length + rack.ready > RACK_CAPACITY)
+      rack.ready = RACK_CAPACITY - rack.drying.length;
+    syncRackVisual(rack);
+    DRYING_RACKS.push(rack);
+    return rack;
+  }
+  function removeRack(rack) {
+    var i = DRYING_RACKS.indexOf(rack);
+    if (i >= 0) DRYING_RACKS.splice(i, 1);
+    var ci = boxColliders.indexOf(rack.collider);
+    if (ci >= 0) boxColliders.splice(ci, 1);
+    if (rack.group) world.remove(rack.group);
+  }
+  function nearestRack(maxD) {
+    var best = null, bestD = maxD || 3.4;
+    DRYING_RACKS.forEach(function (r) {
+      var d = Math.hypot(r.x - P.x, r.z - P.z);
+      if (d < bestD) { bestD = d; best = r; }
+    });
+    return best;
+  }
+  function rackLoad(rack) {
+    return rack.drying.length + (rack.ready || 0);
+  }
+  function buildDryingRackHere() {
+    ensureAudio();
+    if (G.dead || drivingCar) return false;
+    if (DRYING_RACKS.length >= RACK_MAX) {
+      toast(RACK_MAX + " drying racks is plenty — dismantle one (RACK menu) to move it");
+      return false;
+    }
+    var fx = Math.sin(P.angle), fz = Math.cos(P.angle);
+    var x = P.x + fx * 2.05, z = P.z + fz * 2.05;
+    var angle = Math.round((P.angle + Math.PI) / (Math.PI / 2)) * (Math.PI / 2);
+    if (zoneOf(P.x, P.z) || zoneOf(x, z)) {
+      toast("Not indoors — drying racks belong outside in the air");
+      return false;
+    }
+    if (onRoad(x, z)) { toast("Not on the road — grass, park, or a yard"); return false; }
+    if (Math.hypot(x + 19, z - 44) < 5.5) { toast("Too close to the pond"); return false; }
+    var sideways = Math.abs(Math.sin(angle)) > 0.5;
+    var endA = sideways ? [x, z - 0.85] : [x - 0.85, z];
+    var endB = sideways ? [x, z + 0.85] : [x + 0.85, z];
+    if (isBlocked(x, z, 0.8) || isBlocked(endA[0], endA[1], 0.5) ||
+        isBlocked(endB[0], endB[1], 0.5)) {
+      toast("No room for a drying rack there — face open ground");
+      return false;
+    }
+    var costs = [{ id: "logs", qty: 3 }, { id: "planks", qty: 6 }];
+    if (!canCraftCost(costs)) {
+      toast("Drying rack needs 3 logs + 6 planks — have " +
+        craftHaveLabel("logs", "logs") + ", " +
+        craftHaveLabel("planks", "planks"));
+      return false;
+    }
+    var paid = payCraftCost(costs);
+    buildRack(x, z, angle, [], 0);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "rack", act: "build", x: x, z: z, angle: angle });
+    spawnChips(x, 1.1, z, 7);
+    tone(190, 120, 0.09, "square", 0.1);
+    tone(520, 760, 0.12, "sine", 0.06, 0.14);
+    toast("Drying rack built (3 logs + 6 planks) — stand by it and tap RACK " +
+      "to hang rabbit hides" + storagePaidNote(paid));
+    updateHUD(); saveGame();
+    return true;
+  }
+  function loadRackHide(rack) {
+    ensureAudio();
+    if (!rack || G.dead || drivingCar) return false;
+    if (Math.hypot(rack.x - P.x, rack.z - P.z) > 3.8) {
+      toast("Stand by the drying rack to hang a hide");
+      return false;
+    }
+    if (rackLoad(rack) >= RACK_CAPACITY) {
+      toast("Rack is full (" + RACK_CAPACITY + "/" + RACK_CAPACITY +
+        ") — collect the leather first");
+      return false;
+    }
+    if (craftCount("hide") <= 0) {
+      toast("No rabbit hides — snare a rabbit (place a snare, leave the area, check back)");
+      return false;
+    }
+    var paid = payCraftCost([{ id: "hide", qty: 1 }]);
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "rack", act: "load", x: rack.x, z: rack.z,
+                 hunterLv: hunterLevel() });
+      toast("Hide hung to dry — leather in ~" +
+        Math.round(drySeconds(hunterLevel())) + "s at Hunter Lv" +
+        hunterLevel() + storagePaidNote(paid));
+      updateHUD();
+      return true;   /* host adds it; a refusal ack refunds the hide */
+    }
+    rack.drying.push(drySeconds(hunterLevel()));
+    syncRackVisual(rack);
+    tone(420, 640, 0.1, "sine", 0.06);
+    toast("Hide hung to dry (" + rack.drying.length + " drying" +
+      (rack.ready ? ", " + rack.ready + " leather ready" : "") +
+      ") — leather in ~" + Math.round(drySeconds(hunterLevel())) +
+      "s at Hunter Lv" + hunterLevel() + storagePaidNote(paid));
+    updateHUD(); saveGame();
+    return true;
+  }
+  function collectRackLeather(rack) {
+    ensureAudio();
+    if (!rack || G.dead || drivingCar) return false;
+    if (Math.hypot(rack.x - P.x, rack.z - P.z) > 3.8) {
+      toast("Stand by the drying rack to collect leather");
+      return false;
+    }
+    if (!rack.ready) {
+      toast(rack.drying.length
+        ? "Still drying — next hide ready in ~" +
+          Math.ceil(Math.min.apply(null, rack.drying)) + "s"
+        : "No leather yet — hang a rabbit hide first");
+      return false;
+    }
+    var room = capacityFor("leather");
+    if (room <= 0) { bagFullToast("make room for leather"); return false; }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "rack", act: "collect", x: rack.x, z: rack.z,
+                 max: Math.min(room, rack.ready) });
+      return true;   /* ack grants the leather + Hunter XP */
+    }
+    var take = Math.min(room, rack.ready);
+    rack.ready -= take;
+    addItem("leather", take);
+    syncRackVisual(rack);
+    addXP("hunter", 15 * take);
+    tone(620, 880, 0.12, "sine", 0.07);
+    toast("Leather ×" + take + " collected · +" + (15 * take) +
+      " Hunter XP (Lv" + hunterLevel() + ")" +
+      (rack.ready ? " · " + rack.ready + " still on the rack" : ""));
+    updateHUD(); saveGame();
+    return true;
+  }
+  function dismantleRack(rack) {
+    ensureAudio();
+    if (!rack || G.dead || drivingCar) return false;
+    if (Math.hypot(rack.x - P.x, rack.z - P.z) > 3.8) {
+      toast("Stand by the drying rack to dismantle it");
+      return false;
+    }
+    if (rackLoad(rack) > 0) {
+      toast("Collect the hides/leather first — the rack isn't empty");
+      return false;
+    }
+    if (!salvageLabel()) {
+      bagFullToast("make room to salvage — store gear in a storage box");
+      return false;
+    }
+    var rx = rack.x, rz = rack.z;
+    removeRack(rack);
+    var got = applySalvage();
+    spawnChips(rx, 0.9, rz, 8);
+    tone(320, 180, 0.14, "square", 0.08);
+    tone(520, 700, 0.12, "sine", 0.06, 0.12);
+    closeMenu();
+    toast("Drying rack dismantled (" + got +
+      " salvaged) — rebuild it anywhere from the gear menu");
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "rack", act: "out", x: rx, z: rz });
+    updateHUD(); saveGame();
+    return true;
+  }
+  function updateDryingRacks(dt) {
+    var changed = false;
+    DRYING_RACKS.forEach(function (rack) {
+      if (!rack.drying.length) return;
+      var still = [];
+      rack.drying.forEach(function (t) {
+        t -= dt;
+        if (t <= 0) {
+          rack.ready = Math.min(RACK_CAPACITY, (rack.ready || 0) + 1);
+          changed = true;
+          if (Math.hypot(rack.x - P.x, rack.z - P.z) < 55) {
+            toast("A hide finished drying — leather ready on the rack (gold dot on the minimap)");
+            tone(880, 1174, 0.12, "sine", 0.05);
+          }
+          if (COOP && COOP.mode === "host")
+            coopBroadcast({ t: "toast",
+              msg: "A hide finished drying — leather ready on the rack" });
+        } else still.push(t);
+      });
+      if (still.length !== rack.drying.length) {
+        rack.drying = still;
+        syncRackVisual(rack);
+      } else rack.drying = still;
+    });
+    if (changed) saveGame();
+  }
+  /* host side of guest rack actions */
+  function hostRackAction(id, g, msg) {
+    var x = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
+    var z = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
+    if (coopGuestDist(g, x, z) > 9) return;
+    if (msg.act === "build") {
+      if (DRYING_RACKS.length >= RACK_MAX || zoneOf(x, z) || onRoad(x, z))
+        return;
+      if (DRYING_RACKS.some(function (r) {
+        return Math.hypot(r.x - x, r.z - z) < 2;
+      })) return;
+      buildRack(x, z, coopClamp(msg.angle, -7, 7, 0), [], 0);
+      toast(g.name + " built a drying rack");
+      saveGame();
+      return;
+    }
+    var rack = null;
+    DRYING_RACKS.forEach(function (r) {
+      if (Math.hypot(r.x - x, r.z - z) < 2) rack = r;
+    });
+    if (!rack) {
+      if (msg.act === "load")
+        coopSendTo(id, { t: "rackAck", act: "load", ok: false });
+      return;
+    }
+    if (msg.act === "load") {
+      if (rackLoad(rack) >= RACK_CAPACITY) {
+        coopSendTo(id, { t: "rackAck", act: "load", ok: false });
+        return;
+      }
+      var lv = Math.max(1, Math.min(20, Math.floor(msg.hunterLv) || 1));
+      rack.drying.push(drySeconds(lv));
+      syncRackVisual(rack);
+      coopSendTo(id, { t: "rackAck", act: "load", ok: true });
+      toast(g.name + " hung a hide to dry");
+      saveGame();
+    } else if (msg.act === "collect") {
+      var take = Math.min(rack.ready || 0,
+        Math.max(0, Math.floor(msg.max) || 0));
+      rack.ready -= take;
+      syncRackVisual(rack);
+      coopSendTo(id, { t: "rackAck", act: "collect", n: take });
+      if (take > 0) toast(g.name + " collected leather ×" + take);
+      saveGame();
+    } else if (msg.act === "out") {
+      if (rackLoad(rack) > 0) return;
+      removeRack(rack);
+      toast(g.name + " dismantled a drying rack");
+      saveGame();
+    }
+  }
+  function guestRackAck(msg) {
+    if (msg.act === "load" && !msg.ok) {
+      addItem("hide", 1);
+      toast("The rack couldn't take that hide — it's back in your bag");
+      updateHUD(); saveGame();
+    } else if (msg.act === "collect") {
+      var n = Math.max(0, Math.min(RACK_CAPACITY, Math.floor(msg.n) || 0));
+      if (n > 0) {
+        addItem("leather", n);
+        addXP("hunter", 15 * n);
+        tone(620, 880, 0.12, "sine", 0.07);
+        toast("Leather ×" + n + " collected · +" + (15 * n) +
+          " Hunter XP (Lv" + hunterLevel() + ")");
+      } else toast("No leather ready on that rack yet");
+      updateHUD(); saveGame();
+    }
+  }
+  /* guest: reconcile racks from the host snapshot
+     [x, z, angle, ready, [drying seconds...]] */
+  function coopApplyRacks(list) {
+    if (!Array.isArray(list)) return;
+    var matched = [];
+    list.forEach(function (rs) {
+      if (!Array.isArray(rs)) return;
+      var x = coopClamp(rs[0], BOUNDS.minX, BOUNDS.maxX, 0);
+      var z = coopClamp(rs[1], BOUNDS.minZ, BOUNDS.maxZ, 0);
+      var found = null;
+      DRYING_RACKS.forEach(function (r) {
+        if (Math.hypot(r.x - x, r.z - z) < 2) found = r;
+      });
+      var drying = Array.isArray(rs[4])
+        ? rs[4].slice(0, RACK_CAPACITY).map(function (t) {
+            return coopClamp(t, 0, 600, 60);
+          }) : [];
+      if (!found) found = buildRack(x, z, coopClamp(rs[2], -7, 7, 0),
+        drying, rs[3]);
+      found.drying = drying;
+      found.ready = Math.max(0, Math.min(RACK_CAPACITY,
+        Math.floor(rs[3]) || 0));
+      syncRackVisual(found);
+      matched.push(found);
+    });
+    for (var i = DRYING_RACKS.length - 1; i >= 0; i--) {
+      if (matched.indexOf(DRYING_RACKS[i]) < 0 &&
+          elapsed - (DRYING_RACKS[i].bornAt || 0) > 3)
+        removeRack(DRYING_RACKS[i]);
+    }
+  }
+  if (savedRacks) {
+    savedRacks.slice(0, RACK_MAX).forEach(function (sv) {
+      if (!sv) return;
+      var x = Number(sv.x), z = Number(sv.z);
+      if (!isFinite(x) || !isFinite(z)) return;
+      if (x < BOUNDS.minX || x > BOUNDS.maxX ||
+          z < BOUNDS.minZ || z > BOUNDS.maxZ) return;
+      if (zoneOf(x, z) || onRoad(x, z)) return;
+      var drying = Array.isArray(sv.drying)
+        ? sv.drying.slice(0, RACK_CAPACITY).map(function (t) {
+            return Math.max(1, Math.min(600, Number(t) || 60));
+          }) : [];
+      buildRack(x, z, Number(sv.angle) || 0, drying, sv.ready);
     });
   }
 
@@ -12774,8 +13467,8 @@
   var maraAmbientLines = [
     "Eggs are still coming, if the hens stay calm. Zombies don't bother hens much. Small mercies.",
     "Biscuit's a good judge of character. He liked you right away, so I do too.",
-    "Hardware store on Harlow Ave still has padded jackets and quivers, last I looked. Clinic too.",
-    "Set a snare by the field edge if you're hungry. Rabbits are quicker than zombies, but not by much.",
+    "Nobody loots a padded jacket anymore, friend. Cloth comes from cutting up duffles and snares at a workbench; leather's rabbit hide, dried on a rack.",
+    "Set a snare by the field edge, then walk away — rabbits won't come while you hover. Three catches and the wire gives out.",
     "North Harlow's quieter than Maple Street. Quieter isn't safer, mind.",
     "That barn's stood since before I was born. It'll outlast all of this."
   ];
@@ -12860,20 +13553,34 @@
   function updatePhase13(dt) {
     updateMara(dt);
     updateObjectivePill();
-    if (COOP && COOP.mode === "guest") return; /* host runs snare timers */
+    if (COOP && COOP.mode === "guest") return; /* host runs snare + rack timers */
     SNARES.forEach(function (sn) {
       if (sn.state !== "set") return;
+      if (!snareAreaClear(sn)) return;  /* rabbits wait for you to leave */
       sn.timer -= dt;
-      if (sn.timer <= 0) {
+      if (sn.timer > 0) return;
+      if (Math.random() < snareChance(sn.x, sn.z, sn.ownerLv)) {
         sn.state = "caught";
-        sn.rabbit.visible = true;
-        if (Math.hypot(sn.x - P.x, sn.z - P.z) < 55) {
-          toast("A snare caught a rabbit! Gold loop on the minimap — go collect");
-          tone(880, 1174, 0.14, "sine", 0.06);
-        }
-        saveGame();
+        sn.meat = 1 + Math.floor(Math.random() * 2);
+        sn.hide = 1 + Math.floor(Math.random() * 2);
+        syncSnareVisual(sn);
+        toast("A snare caught a rabbit! Gold loop on the minimap — go collect");
+        tone(880, 1174, 0.14, "sine", 0.06);
+        if (COOP && COOP.mode === "host")
+          coopBroadcast({ t: "toast",
+            msg: "A snare caught a rabbit! Gold loop on the minimap — go collect" });
+      } else {
+        sn.state = "sprung";
+        syncSnareVisual(sn);
+        if (Math.hypot(sn.x - P.x, sn.z - P.z) < 55)
+          toast("A snare sprung empty — orange loop on the minimap. Reset it and leave the area again");
+        if (COOP && COOP.mode === "host")
+          coopBroadcast({ t: "toast",
+            msg: "A snare sprung empty — orange loop on the minimap. Reset it and leave the area again" });
       }
+      saveGame();
     });
+    updateDryingRacks(dt);
   }
 
   /* ---------------- weather over the Danger cycle ---------------- */
@@ -13335,6 +14042,7 @@
   var menuState = { kind: null, fire: null, ref: null, confirm: null, confirmAt: 0, sig: "" };
   var benchBtnEl = document.getElementById("benchBtn");
   var fireBtnEl = document.getElementById("fireBtn");
+  var rackBtnEl = document.getElementById("rackBtn");
   var boxBtnEl = document.getElementById("boxBtn");
   var vehicleBtnEl = document.getElementById("vehicleBtn");
   var menuEl = document.getElementById("actionMenu");
@@ -13390,7 +14098,7 @@
   }
   function menuDef() {
     if (menuState.kind === "bench") {
-      return { title: "Workbench", items: [
+      var benchItems = [
         { label: "Planks ×" + (hasPerk("handy") ? 3 : 2),
           small: "1 log · planks " + G.planks + " · " +
             craftHaveLabel("logs", "logs") +
@@ -13447,6 +14155,45 @@
             !canAddItem("lockpick", 1,
               craftBagRemovals([{ id: "metal", qty: 3 }])),
           fn: function () { menuState.confirm = null; craftLockpick(); renderMenu(true); } },
+      ];
+      /* Phase 13 gear crafts: cloth + leather, never loot */
+      ["tacticalBag", "quiver", "paddedArmor", "trowel"].forEach(function (gid) {
+        var recipe = GEAR_RECIPES[gid];
+        var owned = INV.bag === gid || INV.armor === gid ||
+          INV.accessory === gid || countInSlots(INV.slots, gid) > 0;
+        benchItems.push({
+          label: itemDef(gid).name + (owned ? " — owned" : ""),
+          small: gearCostLabel(recipe.costs) + " · " + recipe.note +
+            " · have " + gearHaveLabel(recipe.costs) +
+            (!canAddItem(gid, 1, craftBagRemovals(recipe.costs))
+              ? " · bag full — needs a free slot" : ""),
+          disabled: !canCraftCost(recipe.costs) ||
+            !canAddItem(gid, 1, craftBagRemovals(recipe.costs)),
+          fn: function () {
+            menuState.confirm = null; craftGear(gid); renderMenu(true);
+          }
+        });
+      });
+      /* dismantling: the only source of cloth (duffle/snare) */
+      ["duffleBag", "snareTrap", "trowel"].forEach(function (did) {
+        var n = countInSlots(INV.slots, did);
+        if (!n) return;
+        var y = DISMANTLE_YIELD[did];
+        benchItems.push({
+          label: "Dismantle " + itemDef(did).name.toLowerCase() +
+            " → +" + y.qty + " " + itemDef(y.id).name.toLowerCase(),
+          small: n + " in your bag · have " + countItem(y.id) + " " +
+            itemDef(y.id).name.toLowerCase() +
+            (did === "snareTrap"
+              ? " · cloth only comes from dismantling" : ""),
+          disabled: !canAddItem(y.id, y.qty, [{ id: did, qty: 1 }]),
+          fn: function () {
+            menuState.confirm = null;
+            dismantleGearAtBench(did); renderMenu(true);
+          }
+        });
+      });
+      benchItems.push(
         { label: "Respec perks — " + RESPEC_METAL + " metal",
           small: perkPointsSpent() > 0
             ? perkPointsSpent() + " perk" +
@@ -13460,8 +14207,8 @@
             respecPerks();
             renderMenu(true);
           } },
-        dismantleItem("bench", "Dismantle workbench", dismantleWorkbench)
-      ] };
+        dismantleItem("bench", "Dismantle workbench", dismantleWorkbench));
+      return { title: "Workbench", items: benchItems };
     }
     if (menuState.kind === "vehicle" && menuState.ref) {
       var car = menuState.ref;
@@ -13663,6 +14410,51 @@
         })
       ] };
     }
+    if (menuState.kind === "rack" && menuState.ref) {
+      var rack = menuState.ref;
+      var nextDry = rack.drying.length
+        ? Math.ceil(Math.min.apply(null, rack.drying)) : 0;
+      var rackItems = [
+        { label: "Hang rabbit hide to dry",
+          small: "have " + craftHaveLabel("hide", "hides") +
+            " · rack " + rackLoad(rack) + "/" + RACK_CAPACITY +
+            " (" + rack.drying.length + " drying" +
+            (rack.ready ? ", " + rack.ready + " leather ready" : "") +
+            ") · leather in ~" + Math.round(drySeconds(hunterLevel())) +
+            "s at Hunter Lv" + hunterLevel(),
+          disabled: craftCount("hide") <= 0 ||
+            rackLoad(rack) >= RACK_CAPACITY,
+          fn: function () {
+            menuState.confirm = null;
+            loadRackHide(menuState.ref); renderMenu(true);
+          } },
+        { label: rack.ready
+            ? "Collect leather ×" + rack.ready : "Collect leather",
+          small: rack.ready
+            ? "+" + (15 * rack.ready) + " Hunter XP · leather crafts " +
+              "tactical bags (5) and padded armor (8) at a workbench"
+            : rack.drying.length
+              ? "still drying — next hide ready in ~" + nextDry + "s"
+              : "hang a rabbit hide first — snares give hide + meat",
+          disabled: !rack.ready || capacityFor("leather") <= 0,
+          fn: function () {
+            menuState.confirm = null;
+            collectRackLeather(menuState.ref); renderMenu(true);
+          } },
+        { label: "Hunter Lv" + hunterLevel() + " · " + (G.hunterXP || 0) + "xp",
+          small: hunterBenefitText() +
+            " · yield quantity never scales, only speed + success",
+          disabled: true, fn: function () {} }
+      ];
+      if (rackLoad(rack) > 0) rackItems.push({
+        label: "Dismantle drying rack",
+        small: "collect the hides/leather first — the rack isn't empty",
+        disabled: true, fn: function () {}
+      });
+      else rackItems.push(dismantleItem("rack", "Dismantle drying rack",
+        function () { dismantleRack(menuState.ref); }));
+      return { title: "Drying rack", items: rackItems };
+    }
     return null;
   }
   function menuSignature() {
@@ -13674,13 +14466,18 @@
         countInSlots(b.items, "planks");
     }).join(",");
     var ref = menuState.ref;
-    var refSig = ref
+    var refSig = ref && ref.name
       ? [ref.name, Math.round(ref.fuel), Math.round(ref.hp || 0),
          ref.locked ? 1 : 0,
          (ref.access || []).join(","), G.mechanicXP,
          lockpickAttempt && lockpickAttempt.car === ref ? "picking" : "",
          repairAttempt && repairAttempt.car === ref ? "repairing" : ""].join(",")
-      : "";
+      : ref
+        ? [Math.round(ref.x * 10), Math.round(ref.z * 10), ref.ready || 0,
+           (ref.drying || []).map(function (t) {
+             return Math.ceil(t);
+           }).join("/")].join(",")
+        : "";
     return [menuState.kind, invSignature(), G.rawFood, nearSig,
       workbench.present ? 1 : 0, fuelBucket,
       fire ? fire.x + "," + fire.z : "",
@@ -13734,10 +14531,11 @@
     if (menuEl) menuEl.hidden = true;
     positionToast();
   }
-  function toggleMenu(kind, fire) {
+  function toggleMenu(kind, fire, ref) {
     if (menuState.kind === kind &&
-        (kind !== "fire" || menuState.fire === fire)) closeMenu();
-    else openMenu(kind, fire);
+        (kind !== "fire" || menuState.fire === fire) &&
+        (kind !== "rack" || menuState.ref === ref)) closeMenu();
+    else openMenu(kind, fire, ref);
   }
   function refreshDockMenu() {
     if (typeof menuState === "undefined" || !menuState) return;
@@ -13745,6 +14543,11 @@
     benchBtnEl.hidden = !(onFoot && nearWorkbench());
     var fireNear = nearestCampfire(3.4, false);
     fireBtnEl.hidden = !(onFoot && fireNear && !zoneOf(P.x, P.z));
+    var rackNearDock = onFoot ? nearestRack(3.4) : null;
+    rackBtnEl.hidden = !rackNearDock;
+    if (rackNearDock)
+      rackBtnEl.textContent = rackNearDock.ready > 0
+        ? "RACK · " + rackNearDock.ready + " leather" : "RACK";
     var boxNearDock = onFoot ? nearestStorageBox(3.2) : null;
     boxBtnEl.hidden = !boxNearDock;
     if (boxNearDock)
@@ -13785,6 +14588,12 @@
       closeMenu();
       return;
     }
+    if (menuState.kind === "rack" &&
+        (!menuState.ref || DRYING_RACKS.indexOf(menuState.ref) < 0 ||
+         Math.hypot(menuState.ref.x - P.x, menuState.ref.z - P.z) > 3.8)) {
+      closeMenu();
+      return;
+    }
     if (menuState.confirm &&
         performance.now() - menuState.confirmAt > 3500) {
       menuState.confirm = null;
@@ -13796,6 +14605,10 @@
     var fire = nearestCampfire(3.4, false);
     if (fire) toggleMenu("fire", fire);
   });
+  bindAction(rackBtnEl, function () {
+    var rack = nearestRack(3.4);
+    if (rack) toggleMenu("rack", null, rack);
+  });
   bindAction(document.getElementById("menuClose"), function () { closeMenu(); });
 
   /* settings behind the gear icon under the minimap: Build
@@ -13805,6 +14618,7 @@
   var settingsPanelEl = document.getElementById("settingsPanel");
   var buildFireBtnEl = document.getElementById("buildFireBtn");
   var buildBenchBtnEl = document.getElementById("buildBenchBtn");
+  var buildRackBtnEl = document.getElementById("buildRackBtn");
   var newGameBtnEl = document.getElementById("newGameBtn");
   var qualityBtnEl = document.getElementById("qualityBtn");
   var ambienceBtnEl = document.getElementById("ambienceBtn");
@@ -13837,6 +14651,18 @@
       : "Build workbench<small>" +
         (onFoot ? "2 logs or 4 planks · " + haveText() : "on foot only") +
         "</small>";
+    if (buildRackBtnEl) {
+      var rackCosts = [{ id: "logs", qty: 3 }, { id: "planks", qty: 6 }];
+      buildRackBtnEl.disabled = !onFoot ||
+        DRYING_RACKS.length >= RACK_MAX || !canCraftCost(rackCosts);
+      buildRackBtnEl.innerHTML = "Build drying rack<small>" +
+        (!onFoot ? "on foot only"
+          : DRYING_RACKS.length >= RACK_MAX
+            ? RACK_MAX + " racks built — dismantle one (RACK menu) to move it"
+            : "3 logs + 6 planks · dry rabbit hides into leather · " +
+              haveText() + " · racks " + DRYING_RACKS.length + "/" + RACK_MAX) +
+        "</small>";
+    }
     if (ambienceBtnEl) ambienceBtnEl.innerHTML =
       "Ambience: " + ambienceName(G.ambVol) +
       "<small>wind, birds by day, crickets &amp; owls by night, distant " +
@@ -13881,6 +14707,9 @@
   }, { scroll: true });
   bindAction(buildBenchBtnEl, function () {
     if (buildWorkbenchHere()) closeSettings(); else renderSettings();
+  }, { scroll: true });
+  if (buildRackBtnEl) bindAction(buildRackBtnEl, function () {
+    if (buildDryingRackHere()) closeSettings(); else renderSettings();
   }, { scroll: true });
   bindAction(ambienceBtnEl, function () {
     ensureAudio();
@@ -13956,6 +14785,7 @@
     var targets = [];
     if (workbench.present) targets.push(workbench.group);
     campfires.forEach(function (f) { targets.push(f.group); });
+    DRYING_RACKS.forEach(function (r) { targets.push(r.group); });
     storageBoxes.forEach(function (b) { targets.push(b.group); });
     var hits = targets.length ? rc.intersectObjects(targets, true) : [];
     if (hits.length) {
@@ -13968,6 +14798,12 @@
           for (var i = 0; i < campfires.length; i++) {
             if (node === campfires[i].group) {
               found = { kind: "fire", fire: campfires[i] };
+              break;
+            }
+          }
+          if (!found) for (var j = 0; j < DRYING_RACKS.length; j++) {
+            if (node === DRYING_RACKS[j].group) {
+              found = { kind: "rack", rack: DRYING_RACKS[j] };
               break;
             }
           }
@@ -14001,6 +14837,15 @@
         else {
           closeMenu();
           toast("Campfire — walk up to it and tap FIRE to cook or dismantle");
+        }
+        return;
+      }
+      if (found && found.kind === "rack") {
+        if (Math.hypot(found.rack.x - P.x, found.rack.z - P.z) < 3.8)
+          toggleMenu("rack", null, found.rack);
+        else {
+          closeMenu();
+          toast("Drying rack — walk up to it and tap RACK to hang hides or collect leather");
         }
         return;
       }
@@ -15319,14 +16164,15 @@
       food: G.food, rawFood: G.rawFood, cookedFood: G.cookedFood,
       bandages: G.bandages, kills: G.kills,
       meleeXP: G.meleeXP, woodXP: G.woodXP, shootXP: G.shootXP,
-      mechanicXP: G.mechanicXP, perks: G.perks,
+      mechanicXP: G.mechanicXP, hunterXP: G.hunterXP || 0, perks: G.perks,
       hasPistol: G.hasPistol, mag: G.mag,
       hasShotgun: G.hasShotgun, shellMag: G.shellMag,
       hasBow: G.hasBow, weapon: equippedWeapon,
       inv: {
         slots: serializeSlots(INV.slots), bag: INV.bag,
         armor: INV.armor, accessory: INV.accessory,
-        quiverArrows: INV.quiverArrows
+        quiverArrows: INV.quiverArrows,
+        accessoryDur: INV.accessoryDur || 0
       },
       x: P.x, z: P.z, angle: P.angle
     };
@@ -15344,6 +16190,7 @@
     G.woodXP = coopClamp(c.woodXP, 0, 999999, G.woodXP);
     G.shootXP = coopClamp(c.shootXP, 0, 999999, G.shootXP);
     G.mechanicXP = coopClamp(c.mechanicXP, 0, 999999, G.mechanicXP);
+    G.hunterXP = coopClamp(c.hunterXP, 0, 999999, G.hunterXP || 0);
     if (c.perks && typeof c.perks === "object") G.perks = c.perks;
     G.hasPistol = !!c.hasPistol; G.mag = Math.floor(coopClamp(c.mag, 0, 6, 0));
     G.hasShotgun = !!c.hasShotgun;
@@ -15354,6 +16201,8 @@
       INV.armor = ITEMS[c.inv.armor] && ITEMS[c.inv.armor].slot === "armor" ? c.inv.armor : null;
       INV.accessory = ITEMS[c.inv.accessory] && ITEMS[c.inv.accessory].slot === "accessory" ? c.inv.accessory : null;
       INV.quiverArrows = Math.floor(coopClamp(c.inv.quiverArrows, 0, 25, 0));
+      INV.accessoryDur = INV.accessory === "snareTrap"
+        ? Math.floor(coopClamp(c.inv.accessoryDur, 1, 3, 3)) : 0;
       INV.slots = deserializeSlots(c.inv.slots,
         Math.max(BASE_SLOTS, Array.isArray(c.inv.slots) ? c.inv.slots.length : 0));
       setCapacitySlots();
@@ -15799,7 +16648,14 @@
               mode: MARA.mode },
       snares: SNARES.map(function (sn) {
         return [Math.round(sn.x * 100) / 100, Math.round(sn.z * 100) / 100,
-                sn.state === "caught" ? 1 : 0, Math.round(sn.timer)];
+                sn.state === "caught" ? 1 : sn.state === "sprung" ? 2 : 0,
+                Math.round(sn.timer), sn.uses || 3,
+                sn.meat || 0, sn.hide || 0];
+      }),
+      racks: DRYING_RACKS.map(function (r) {
+        return [Math.round(r.x * 100) / 100, Math.round(r.z * 100) / 100,
+                Math.round(r.angle * 100) / 100, r.ready || 0,
+                r.drying.map(function (t) { return Math.round(t); })];
       })
     };
   }
@@ -15986,6 +16842,7 @@
       if (typeof snap.mara.mode === "string") MARA.mode = snap.mara.mode;
     }
     if (Array.isArray(snap.snares)) coopApplySnares(snap.snares);
+    if (Array.isArray(snap.racks)) coopApplyRacks(snap.racks);
     /* campfires reconcile */
     if (Array.isArray(snap.fires)) {
       var matched = [];
@@ -16264,6 +17121,7 @@
     }
     if (msg.t === "quest") { hostQuestAction(id, g, msg); return; }
     if (msg.t === "snare") { hostSnareAction(id, g, msg); return; }
+    if (msg.t === "rack") { hostRackAction(id, g, msg); return; }
     if (msg.t === "bye") coopHostDropGuest(id, true);
   }
 
@@ -16311,6 +17169,7 @@
     }
     if (msg.t === "questAck") { guestQuestAck(msg); return; }
     if (msg.t === "snareAck") { guestSnareAck(msg); return; }
+    if (msg.t === "rackAck") { guestRackAck(msg); return; }
     if (msg.t === "toast") toast(String(msg.msg || "").slice(0, 140));
   }
 
@@ -16941,7 +17800,20 @@
     questObjectiveText: questObjectiveText,
     updateObjectivePill: updateObjectivePill, updatePhase13: updatePhase13,
     placeSnareHere: placeSnareHere, collectSnare: collectSnare,
-    recoverSnare: recoverSnare, nearestSnare: nearestSnare,
+    recoverSnare: recoverSnare, resetSnare: resetSnare,
+    nearestSnare: nearestSnare, snareChance: snareChance,
+    snareInterval: snareInterval, snareAreaClear: snareAreaClear,
+    hunterLevel: hunterLevel, hunterBenefitText: hunterBenefitText,
+    drySeconds: drySeconds,
+    GEAR_RECIPES: GEAR_RECIPES, DISMANTLE_YIELD: DISMANTLE_YIELD,
+    craftGear: craftGear, dismantleGearAtBench: dismantleGearAtBench,
+    DRYING_RACKS: DRYING_RACKS, RACK_CAPACITY: RACK_CAPACITY,
+    buildRack: buildRack, buildDryingRackHere: buildDryingRackHere,
+    loadRackHide: loadRackHide, collectRackLeather: collectRackLeather,
+    dismantleRack: dismantleRack, nearestRack: nearestRack,
+    rackLoad: rackLoad, updateDryingRacks: updateDryingRacks,
+    hostRackAction: hostRackAction, guestRackAck: guestRackAck,
+    coopApplyRacks: coopApplyRacks, coopApplySnares: coopApplySnares,
     armorDamageMul: armorDamageMul, containers: containers,
     limbs: limbs, dialogueOpen: function () { return dialogueOpen; }
   };
