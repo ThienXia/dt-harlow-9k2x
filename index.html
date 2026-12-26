@@ -150,17 +150,29 @@
   #settingsPanel {
     position: fixed; z-index: 14; left: 50%; top: 50%;
     transform: translate(-50%, -50%);
-    width: min(320px, 92vw); max-height: calc(100dvh - 24px); overflow-y: auto;
+    display: flex; flex-direction: column; overflow: hidden;
+    width: min(320px, 92vw);
+    max-height: calc(100dvh - 24px - 2 * max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
     padding: 12px; border-radius: 16px;
     background: rgba(20, 26, 34, .95); border: 1px solid rgba(255, 209, 102, .55);
     box-shadow: 0 18px 48px rgba(10, 14, 20, .65);
     backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   }
   #settingsPanel[hidden] { display: none; }
-  #settingsHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+  #settingsHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; flex: none; }
+  /* scrollable menu bodies: the header (title + X) never scrolls
+     away, the list under it does — pan-y so a thumb-drag scrolls
+     instead of being eaten by the game's touch-action: none */
+  #settingsScroll, #invScroll {
+    overflow-y: auto; min-height: 0; touch-action: pan-y;
+    overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+    padding-right: 2px;
+  }
+  #settingsScroll button, #settingsScroll input,
+  #invScroll button { touch-action: pan-y; }
   #settingsTitle { font-size: 14px; font-weight: 800; letter-spacing: .05em; color: #ffd9a8; text-transform: uppercase; }
   #settingsClose {
-    width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer;
+    width: 40px; height: 40px; flex: none; padding: 0; border-radius: 50%; cursor: pointer;
     border: 1px solid rgba(255, 240, 214, .35); background: rgba(255, 240, 214, .1);
     color: #fff7ea; font-size: 18px; line-height: 1;
   }
@@ -336,21 +348,32 @@
   #actionMenu {
     position: fixed; z-index: 11; left: 50%; transform: translateX(-50%);
     bottom: calc(216px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
-    width: min(330px, 94vw); max-height: calc(100dvh - 214px); overflow-y: auto; padding: 10px;
+    display: flex; flex-direction: column; overflow: hidden;
+    width: min(330px, 94vw); padding: 10px;
+    /* max-height must subtract the bottom offset (incl. the phone
+       tab-bar padding) AND a top margin, or a tall bench menu
+       grows past the top of the screen and takes its X with it */
+    max-height: calc(100dvh - 216px - max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) - max(12px, env(safe-area-inset-top, 0px)));
     background: rgba(24, 30, 38, .88); border: 1px solid rgba(255, 209, 102, .5);
     border-radius: 16px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
     box-shadow: 0 14px 40px rgba(10, 14, 20, .55);
   }
   #actionMenu[hidden] { display: none; }
-  #menuHead { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 8px; }
+  #menuHead { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 8px; flex: none; }
   #menuTitle { font-size: 14px; font-weight: 800; letter-spacing: .05em; color: #ffd9a8; text-transform: uppercase; }
   #menuClose {
-    width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer;
+    width: 40px; height: 40px; flex: none; padding: 0; border-radius: 50%; cursor: pointer;
     border: 1px solid rgba(255, 240, 214, .35); background: rgba(255, 240, 214, .1);
     color: #fff7ea; font-size: 18px; line-height: 1;
   }
-  #menuBody { display: flex; flex-direction: column; gap: 7px; }
+  #menuBody {
+    display: flex; flex-direction: column; gap: 7px;
+    overflow-y: auto; min-height: 0; touch-action: pan-y;
+    overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+    padding-right: 2px;
+  }
   #menuBody button {
+    flex: none; touch-action: pan-y;
     min-height: 48px; padding: 7px 13px; border-radius: 12px; cursor: pointer; text-align: left;
     border: 1px solid rgba(255, 240, 214, .3); background: rgba(255, 240, 214, .07);
     color: #fff7ea; font-size: 13.5px; font-weight: 750; line-height: 1.25;
@@ -369,17 +392,19 @@
   #invPanel {
     position: fixed; z-index: 13; left: 50%; top: 50%;
     transform: translate(-50%, -50%);
-    width: min(440px, 96vw); max-height: calc(100dvh - 24px); overflow-y: auto;
+    display: flex; flex-direction: column; overflow: hidden;
+    width: min(440px, 96vw);
+    max-height: calc(100dvh - 24px - 2 * max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
     padding: 12px; border-radius: 16px;
     background: rgba(20, 26, 34, .94); border: 1px solid rgba(255, 209, 102, .55);
     box-shadow: 0 18px 48px rgba(10, 14, 20, .65);
     backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
   }
   #invPanel[hidden] { display: none; }
-  #invHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #invHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
   #invTitle { font-size: 15px; font-weight: 800; letter-spacing: .04em; color: #ffd9a8; }
   #invClose {
-    width: 36px; height: 36px; padding: 0; border-radius: 50%; cursor: pointer; flex: none;
+    width: 40px; height: 40px; padding: 0; border-radius: 50%; cursor: pointer; flex: none;
     border: 1px solid rgba(255, 240, 214, .35); background: rgba(255, 240, 214, .1);
     color: #fff7ea; font-size: 19px; line-height: 1;
   }
@@ -503,7 +528,10 @@
     #dock button { min-height: 40px; min-width: 80px; padding: 0 14px; font-size: 12.5px; }
     #vehicleBtn { right: 10px; width: 50px; height: 50px; }
     #vehicleBtn svg { width: 31px; height: 31px; }
-    #actionMenu { bottom: calc(202px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); }
+    #actionMenu {
+      bottom: calc(202px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+      max-height: calc(100dvh - 202px - max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)) - max(12px, env(safe-area-inset-top, 0px)));
+    }
     #cue { left: auto; right: 10px; transform: none; max-width: 48vw;
       bottom: calc(250px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); font-size: 12px; }
     #toast { left: auto; right: 10px; transform: translateY(6px); max-width: 48vw;
@@ -608,17 +636,20 @@
     <span id="invTitle">Bag</span>
     <button id="invClose" type="button" aria-label="Close inventory">×</button>
   </div>
-  <div id="invSub"></div>
-  <div id="invBody"></div>
-  <div id="invInfo"></div>
-  <div id="invActions"></div>
-  <div id="invFooter"></div>
+  <div id="invScroll">
+    <div id="invSub"></div>
+    <div id="invBody"></div>
+    <div id="invInfo"></div>
+    <div id="invActions"></div>
+    <div id="invFooter"></div>
+  </div>
 </div>
 <div id="settingsPanel" hidden role="dialog" aria-label="Settings">
   <div id="settingsHead">
     <span id="settingsTitle">Settings</span>
     <button id="settingsClose" type="button" aria-label="Close settings">×</button>
   </div>
+  <div id="settingsScroll">
   <div class="settingsLabel">Co-op</div>
   <div class="coopRow">
     <input id="coopName" type="text" maxlength="16" placeholder="Your name" autocomplete="off" aria-label="Your co-op name" />
@@ -641,6 +672,7 @@
   <button id="qualityBtn" class="settingsAction" type="button">Quality: Auto<small>starts sharp, eases down only if fps sags</small></button>
   <div id="perfStats"></div>
   <button id="newGameBtn" type="button">New Game<small>fresh survivor, 16–24 vehicles roll into town · erases your current save</small></button>
+  </div>
 </div>
 <div id="drawBar" aria-hidden="true"><div id="drawFill"></div></div>
 
@@ -962,6 +994,10 @@
   var COOP = null;          /* Phase 12 co-op state, built near the end */
   var pendingContainers = []; /* loot defined before addContainer exists */
   var GAS_PUMP = { x: 24, z: 27.8 };
+  /* Biscuit bond XP cooldowns (seconds): petting/feeding prompts
+     only exist once these run out, so they never nag */
+  var DOG_PET_CD = 40;
+  var DOG_FEED_CD = 20;
   var DOG = {
     x: -4.6, z: 0.1, angle: 2.6, phase: 0, met: false, group: null,
     barkT: 0, barkCd: 0, sit: 0, wag: 0, stuckT: 0, hearts: [], barkTarget: null,
@@ -1214,12 +1250,18 @@
   var interiorLight = new THREE.PointLight(0xffc98a, 0, 20, 1.7);
   scene.add(interiorLight);
 
-  /* Two shell-fade channels share one mesh list:
+  /* Three shell-fade channels share one mesh list:
      - fade: dollhouse view while the player is INSIDE (roof + front
        wall ghost away, back/side walls stay as the backdrop)
      - ghost: occlusion view while the player is BEHIND the building
        relative to the camera (the whole shell goes see-through so
-       the player/car stays visible, then restores when clear) */
+       the player/car stays visible, then restores when clear)
+     - cover: overhead cover OUTSIDE the shell — gas-station canopy,
+       shop awnings, porch roofs. The camera rides south-above, so
+       standing under one (or inside, with the canopy between the
+       camera and you) hides you under a solid slab. Cover meshes
+       ghost away while the player is under their zone or inside
+       the building, and restore when clear. */
   function registerShell(b, obj, channel) {
     if (!obj) return obj;
     obj.traverse(function (m) {
@@ -1231,22 +1273,64 @@
       if (!entry) {
         m.material = m.material.clone();
         m.material.transparent = false;
-        entry = { mesh: m, cast: m.castShadow, fade: false, ghost: false };
+        entry = { mesh: m, cast: m.castShadow, fade: false, ghost: false, cover: false };
         b.fadeMeshes.push(entry);
       }
       entry[channel] = true;
-      if (channel === "fade") entry.ghost = true; /* roof/front ghost too */
+      if (channel !== "ghost") entry.ghost = true; /* roof/front/cover ghost too */
     });
     return obj;
   }
   function registerFade(b, obj) { return registerShell(b, obj, "fade"); }
   function registerGhost(b, obj) { return registerShell(b, obj, "ghost"); }
+  /* zone: world-space footprint the player stands under —
+     {minX,maxX,minZ,maxZ} or {x,z,r} */
+  function registerCover(b, obj, zone) {
+    if (zone) b.coverZones.push(zone);
+    return registerShell(b, obj, "cover");
+  }
+  /* awnings/porch roofs already fade with the inside dollhouse
+     view; the cover channel adds standing-under-them outside */
+  function registerAwning(b, obj, w) {
+    registerFade(b, obj);
+    return registerCover(b, obj, {
+      minX: b.cx - w / 2, maxX: b.cx + w / 2,
+      minZ: b.frontZ - 0.2, maxZ: b.frontZ + 1.55
+    });
+  }
+  function registerPorchRoof(b, obj, w) {
+    registerFade(b, obj);
+    return registerCover(b, obj, {
+      minX: b.cx - w / 2, maxX: b.cx + w / 2,
+      minZ: b.frontZ - 0.1, maxZ: b.frontZ + 2.25
+    });
+  }
+  function inCoverZone(zone, x, z) {
+    if (zone.r) return Math.hypot(x - zone.x, z - zone.z) < zone.r;
+    return x >= zone.minX && x <= zone.maxX &&
+      z >= zone.minZ && z <= zone.maxZ;
+  }
+  /* standalone covers with no building shell (gazebo, bus shelter,
+     farm stand, patio umbrellas): same ghost-while-under rule */
+  var coverFades = [];
+  function registerStandaloneCover(obj, zone) {
+    var entry = { amt: 0, applied: false, meshes: [], zones: [zone] };
+    obj.traverse(function (m) {
+      if (!m.isMesh) return;
+      m.material = m.material.clone();
+      m.material.transparent = false;
+      entry.meshes.push({ mesh: m, cast: m.castShadow });
+    });
+    coverFades.push(entry);
+    return obj;
+  }
 
   /* opts: name,cx,cz,w,d,h,ext,intMat,floorMat,plinthMat,frontWindows[{x,y,w,h}] */
   function makeShell(g, o) {
     var b = {
       name: o.name, cx: o.cx, cz: o.cz, hw: o.w / 2, hd: o.d / 2,
       frontZ: o.cz + o.d / 2, h: o.h, fade: 0, ghost: 0, occluded: false,
+      cover: 0, coverZones: [],
       fadeMeshes: [], door: null, light: null,
       group: g, cull: false
     };
@@ -1409,7 +1493,7 @@
     var stripeTex = canvasTex(256, 128, function (ctx, w, h) {
       for (var i = 0; i < 8; i++) { ctx.fillStyle = i % 2 ? "#f7ecd4" : "#c33d2a"; ctx.fillRect(i * w / 8, 0, w / 8, h); }
     }, 3, 1);
-    registerFade(b, awning(g, 12.6, 0, 3.15, 5.15, new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.85 })));
+    registerAwning(b, awning(g, 12.6, 0, 3.15, 5.15, new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.85 })), 12.6);
 
     /* rooftop sign */
     registerFade(b, cyl(g, 0.09, 0.09, 1.7, mat(0x5a4a3c, 0.6, 0.4), -3.4, 5.2, 3.4));
@@ -1445,6 +1529,7 @@
       var umb = new THREE.Mesh(new THREE.ConeGeometry(1.45, 0.55, 10),
         new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.85, flatShading: true }));
       umb.position.y = 2.35; umb.castShadow = true; t.add(umb);
+      registerStandaloneCover(umb, { x: -17 + p[0], z: -10.5 + p[1], r: 1.7 });
       [[-1.05, 0], [1.05, 0]].forEach(function (c) {
         box(t, 0.46, 0.08, 0.46, red, c[0], 0.48, c[1]);
         box(t, 0.46, 0.55, 0.07, red, c[0] + (c[0] < 0 ? -0.22 : 0.22), 0.78, c[1]);
@@ -1506,7 +1591,7 @@
     [-3.4, 0, 3.4].forEach(function (x) { registerGhost(b, windowUnit(g, 1.4, 1.3, x, 3.4, -4.52, glassMat(0xbfd9e2), Math.PI)); });
     makeDoor(b, 0x2e6b4f, "Store door");
 
-    registerFade(b, awning(g, 11.4, 0, 3.3, 5.15, mat(0x2e6b4f, 0.85)));
+    registerAwning(b, awning(g, 11.4, 0, 3.3, 5.15, mat(0x2e6b4f, 0.85)), 11.4);
 
     var storeSignTex = signTex(["CORNER STORE", "GROCERIES · SNACKS · COLD DRINKS"], "#1f4d38", "#f2ecd8", "#f2b544", 1400, 180);
     var fascia = new THREE.MeshStandardMaterial({
@@ -1603,7 +1688,7 @@
     box(g, 4.6, 0.28, 2.0, mat(0xa98a66, 0.9), 0, 0.32, 5.45);
     var porchRoof = box(g, 4.9, 0.14, 2.3, mat(0x74504a, 0.9), 0, 3.05, 5.5);
     porchRoof.rotation.x = 0.16;
-    registerFade(b, porchRoof);
+    registerPorchRoof(b, porchRoof, 4.9);
     [-2.1, 2.1].forEach(function (x) {
       cyl(g, 0.09, 0.09, 2.6, mat(0xf7f1e2, 0.7), x, 1.75, 6.3);
       collideCircle(17 + x, -10.5 + 6.3, 0.16);
@@ -2670,7 +2755,7 @@
       box(g, 4.2, 0.24, 1.8, mat(0xa98a66, 0.9), 0, 0.14, 5.35);
       var porchRoof = box(g, 4.5, 0.13, 2.1, mat(roofColor, 0.9), 0, 2.95, 5.4);
       porchRoof.rotation.x = 0.16;
-      registerFade(b, porchRoof);
+      registerPorchRoof(b, porchRoof, 4.5);
       [-1.9, 1.9].forEach(function (x) {
         cyl(g, 0.09, 0.09, 2.7, mat(0xf7f1e2, 0.7), x, 1.55, 6.1);
         collideCircle(cx + x, cz + 6.1, 0.16);
@@ -2744,7 +2829,7 @@
       var crossMat = new THREE.MeshStandardMaterial({ color: 0xc33d2a, emissive: 0xa52c1c, emissiveIntensity: 0.55, roughness: 0.5 });
       registerFade(b, box(g, 0.42, 1.3, 0.18, crossMat, -6.1, 3.55, 4.66));
       registerFade(b, box(g, 1.3, 0.42, 0.18, crossMat, -6.1, 3.55, 4.66));
-      registerFade(b, awning(g, 5.5, 0, 3.05, 5.1, mat(0x2e8b8b, 0.85)));
+      registerAwning(b, awning(g, 5.5, 0, 3.05, 5.1, mat(0x2e8b8b, 0.85)), 5.5);
 
       var r = room(g, cx, cz);
       /* waiting chairs west, reception east */
@@ -2855,8 +2940,12 @@
         cyl(canopy, 0.17, 0.2, 4.3, mat(0xe8dfca, 0.6, 0.3), p[0], 2.15, p[1], 12);
         collideCircle(p[0], p[1], 0.3);
       });
-      box(canopy, 11.4, 0.32, 5.6, mat(0xf3ead6, 0.7), 24, 4.45, 27.7);
-      box(canopy, 11.5, 0.42, 5.7, mat(0xe87a2e, 0.65), 24, 4.22, 27.7);
+      /* canopy roof ghosts while you stand/drive under it or loot
+         inside the station (it sits between the south camera and
+         the interior) — posts and pumps stay solid */
+      var canopyZone = { minX: 17.9, maxX: 30.1, minZ: 24.5, maxZ: 30.9 };
+      registerCover(b, box(canopy, 11.4, 0.32, 5.6, mat(0xf3ead6, 0.7), 24, 4.45, 27.7), canopyZone);
+      registerCover(b, box(canopy, 11.5, 0.42, 5.7, mat(0xe87a2e, 0.65), 24, 4.22, 27.7));
       [21.5, 26.5].forEach(function (px) {
         var pump = new THREE.Group(); pump.position.set(px, 0, 27.8); world.add(pump);
         rbox(pump, 0.72, 1.4, 0.55, mat(0xc33d2a, 0.5, 0.3), 0, 0.78, 0, 0.06);
@@ -2929,7 +3018,9 @@
       }
       var gzRoof = new THREE.Mesh(new THREE.ConeGeometry(3.1, 1.5, 8), mat(0x74504a, 0.92, 0, true));
       gzRoof.position.y = 3.55; gzRoof.castShadow = true; gz.add(gzRoof);
-      ball(gz, 0.14, mat(0xf2b544, 0.5, 0.5), 0, 4.42, 0);
+      registerStandaloneCover(gzRoof, { x: 3, z: 43.6, r: 3.0 });
+      registerStandaloneCover(ball(gz, 0.14, mat(0xf2b544, 0.5, 0.5), 0, 4.42, 0),
+        { x: 3, z: 43.6, r: 3.0 });
       box(gz, 1.9, 0.09, 0.5, mat(0x9a6a44, 0.9), 0, 0.62, -1.55);
       box(gz, 1.9, 0.5, 0.08, mat(0x9a6a44, 0.9), 0, 0.95, -1.82);
       collideBox(3, 42.05, 1.0, 0.35);
@@ -3022,6 +3113,8 @@
       });
       var roof = box(g, 3.6, 0.1, 1.5, mat(0x2e6b4f, 0.8), 0, 2.55, 0.1);
       roof.rotation.x = 0.1;
+      registerStandaloneCover(roof,
+        { minX: -9.9, maxX: -6.1, minZ: 12.7, maxZ: 14.3 });
       var glass = box(g, 3.4, 1.7, 0.05, glassMat(0xa8d4e2), 0, 1.35, 0.58);
       glass.castShadow = false;
       box(g, 3.0, 0.09, 0.5, mat(0x9a6a44, 0.9), 0, 0.62, 0.3);
@@ -3171,7 +3264,7 @@
         box(g, 5.2, 0.26, 2.0, mat(0xa98a66, 0.9), 0, 0.2, 5.45);
         var porchRoof = box(g, 5.5, 0.13, 2.3, mat(0x5d6b5a, 0.9), 0, 3.05, 5.5);
         porchRoof.rotation.x = 0.16;
-        registerFade(b, porchRoof);
+        registerPorchRoof(b, porchRoof, 5.5);
         [-2.4, 2.4].forEach(function (x) {
           cyl(g, 0.09, 0.09, 2.7, mat(0xf7f1e2, 0.7), x, 1.55, 6.25);
           collideCircle(cx + x, cz + 6.25, 0.16);
@@ -3437,6 +3530,8 @@
       });
       var standRoof = box(stand, 4.1, 0.1, 2.1, mat(0xc33d2a, 0.85), 0, 2.62, 0.35);
       standRoof.rotation.x = 0.14;
+      registerStandaloneCover(standRoof,
+        { minX: -0.2, maxX: 4.2, minZ: -45.2, maxZ: -42.9 });
       var standTex = signTex(["FARM STAND", "EGGS · HONEY · PRESERVES"], "#5d403a", "#f2ecd8", "#f2b544", 1024, 260);
       plane(stand, 3.7, 0.94, new THREE.MeshStandardMaterial({ map: standTex, roughness: 0.85 }), 0, 2.05, 1.02);
       [-1.15, 0, 1.15].forEach(function (lx, i) {
@@ -3553,7 +3648,7 @@
             map: signT, roughness: 0.55, emissive: 0xffffff,
             emissiveMap: signT, emissiveIntensity: 0.3
           }), 0, 3.6, 4.79));
-        registerFade(b, awning(g, 4.6, 0, 2.95, 5.05, mat(roofC, 0.85)));
+        registerAwning(b, awning(g, 4.6, 0, 2.95, 5.05, mat(roofC, 0.85)), 4.6);
         var r = room(g, cx, cz);
         /* shelf rows + counter, dressed per shop by stockFn */
         [-w / 4 - 0.6, w / 4 + 0.6].forEach(function (lx) {
@@ -5865,7 +5960,7 @@
       btn.innerHTML = "·<small>empty</small>";
       btn.disabled = true;
     }
-    if (fn && item) bindAction(btn, fn);
+    if (fn && item) bindAction(btn, fn, { scroll: true });
     return btn;
   }
   function actionButton(label, fn, cls, disabled) {
@@ -5874,7 +5969,7 @@
     btn.textContent = label;
     if (cls) btn.className = cls;
     btn.disabled = !!disabled;
-    bindAction(btn, fn);
+    bindAction(btn, fn, { scroll: true });
     return btn;
   }
   function itemInfoText(item) {
@@ -5962,7 +6057,7 @@
             if (!owned) bindAction(btn, function () {
               buyPerk(pk.id);
               renderInvPanel(true);
-            });
+            }, { scroll: true });
             grid2.appendChild(btn);
           });
         invBodyEl.appendChild(grid2);
@@ -6006,7 +6101,7 @@
           if (id) bindAction(btn, function () {
             invUI.sel = { type: "equip", kind: kind };
             renderInvPanel(true);
-          });
+          }, { scroll: true });
           else btn.disabled = true;
           eqRow.appendChild(btn);
         });
@@ -8267,6 +8362,18 @@
       if (b.ghost !== ghostTarget) {
         b.ghost += Math.max(-dt * 3.2, Math.min(dt * 3.2, ghostTarget - b.ghost));
       }
+      /* overhead cover (canopy/awning/porch): ghost while the
+         player is under its footprint or inside the building */
+      var coverTarget = 0;
+      if (b.coverZones.length) {
+        if (playerZone === b) coverTarget = 1;
+        else for (var zi = 0; zi < b.coverZones.length; zi++) {
+          if (inCoverZone(b.coverZones[zi], P.x, P.z)) { coverTarget = 1; break; }
+        }
+      }
+      if (b.cover !== coverTarget) {
+        b.cover += Math.max(-dt * 2.6, Math.min(dt * 2.6, coverTarget - b.cover));
+      }
       /* Apply every frame while fading/ghosting or faded (not only on
          the frames the values change): toggling material.transparent
          at runtime needs needsUpdate on some GPUs/three builds or
@@ -8274,11 +8381,14 @@
          shell is hidden outright so the interior is always visible.
          Ghost-only meshes (back/side walls) bottom out at a readable
          see-through tint instead of vanishing. */
-      if (b.fade > 0 || b.ghost > 0 || target === 1 || ghostTarget === 1 || b.fadeApplied) {
-        b.fadeApplied = b.fade > 0 || b.ghost > 0 || target === 1 || ghostTarget === 1;
+      if (b.fade > 0 || b.ghost > 0 || b.cover > 0 || target === 1 ||
+          ghostTarget === 1 || coverTarget === 1 || b.fadeApplied) {
+        b.fadeApplied = b.fade > 0 || b.ghost > 0 || b.cover > 0 ||
+          target === 1 || ghostTarget === 1 || coverTarget === 1;
         b.fadeMeshes.forEach(function (f) {
           var opacity = 1;
           if (f.fade) opacity = Math.min(opacity, 1 - b.fade * 0.92);
+          if (f.cover) opacity = Math.min(opacity, 1 - b.cover * 0.92);
           if (f.ghost) opacity = Math.min(opacity, 1 - b.ghost * 0.82);
           var wantTransparent = opacity < 0.999;
           if (f.mesh.material.transparent !== wantTransparent) {
@@ -8288,12 +8398,39 @@
           f.mesh.material.opacity = opacity;
           f.mesh.material.depthWrite = opacity > 0.96;
           f.mesh.castShadow = opacity > 0.65 ? f.cast : false;
-          f.mesh.visible = !(f.fade && b.fade >= 0.98);
+          f.mesh.visible = !((f.fade && b.fade >= 0.98) ||
+            (f.cover && b.cover >= 0.98));
         });
       }
       if (b.sconces) b.sconces.forEach(function (m) {
         m.emissiveIntensity = 0.55 + G.danger * 0.45;
       });
+    });
+    /* standalone covers (gazebo / bus shelter / farm stand /
+       umbrellas) ghost while the player stands under them */
+    coverFades.forEach(function (cf) {
+      var cfTarget = 0;
+      for (var ci = 0; ci < cf.zones.length; ci++) {
+        if (inCoverZone(cf.zones[ci], P.x, P.z)) { cfTarget = 1; break; }
+      }
+      if (cf.amt !== cfTarget) {
+        cf.amt += Math.max(-dt * 2.6, Math.min(dt * 2.6, cfTarget - cf.amt));
+      }
+      if (cf.amt > 0 || cfTarget === 1 || cf.applied) {
+        cf.applied = cf.amt > 0 || cfTarget === 1;
+        var cfOpacity = 1 - cf.amt * 0.92;
+        cf.meshes.forEach(function (f) {
+          var wantTransparent = cfOpacity < 0.999;
+          if (f.mesh.material.transparent !== wantTransparent) {
+            f.mesh.material.transparent = wantTransparent;
+            f.mesh.material.needsUpdate = true;
+          }
+          f.mesh.material.opacity = cfOpacity;
+          f.mesh.material.depthWrite = cfOpacity > 0.96;
+          f.mesh.castShadow = cfOpacity > 0.65 ? f.cast : false;
+          f.mesh.visible = cf.amt < 0.98;
+        });
+      }
     });
     /* shared warm interior light follows the building you're in
        (or the nearest one, so windows glow at night) */
@@ -9022,11 +9159,35 @@
     e.preventDefault();
     e.stopPropagation();
   }, true);
-  function bindAction(btn, fn) {
+  function bindAction(btn, fn, opts) {
     var last = 0;
-    btn.addEventListener("pointerdown", function (e) {
-      e.preventDefault(); last = performance.now(); fn();
-    });
+    if (opts && opts.scroll) {
+      /* buttons inside a scrollable menu list: fire on a clean
+         tap-release, never on pointerdown — a thumb that lands
+         here to scroll the list must not trigger the button.
+         The opening tap can't fire one either: it never had a
+         pointerdown on this button, and a press inside the
+         tap-guard window is marked blocked. */
+      var press = null;
+      btn.addEventListener("pointerdown", function (e) {
+        press = { x: e.clientX, y: e.clientY, t: performance.now(),
+                  blocked: performance.now() < uiGuardUntil };
+      });
+      btn.addEventListener("pointerup", function (e) {
+        if (!press) return;
+        var moved = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+        var held = performance.now() - press.t;
+        var blocked = press.blocked;
+        press = null;
+        if (blocked || moved > 10 || held > 700) return;
+        last = performance.now(); fn();
+      });
+      btn.addEventListener("pointercancel", function () { press = null; });
+    } else {
+      btn.addEventListener("pointerdown", function (e) {
+        e.preventDefault(); last = performance.now(); fn();
+      });
+    }
     btn.addEventListener("click", function (e) {
       if (e.detail === 0) { fn(); return; }        /* keyboard */
       if (performance.now() < uiGuardUntil) return; /* opening tap */
@@ -9164,7 +9325,9 @@
         cue: "<b>P / PET</b> — Biscuit Lv" + dogLevel() + " · +10xp ready",
         enabled: true
       });
-      if (DOG.hunger < 90) options.push({
+      /* FEED likewise only exists when it will actually grant XP:
+         feed cooldown done and he isn't full */
+      if (DOG.hunger < 90 && DOG.feedCd <= 0) options.push({
         kind: "feed",
         /* hungry: FEED ahead of PET; just peckish: PET stays first —
            both still behind any loot/door/vehicle prompt */
@@ -10277,7 +10440,7 @@
        away from the loot — so it can never block SEARCH. */
     if (DOG.petCd > 0) return;
     if (Math.hypot(DOG.x - P.x, DOG.z - P.z) > 2.6) { toast("Biscuit is too far — call him closer"); return; }
-    DOG.petCd = 20;
+    DOG.petCd = DOG_PET_CD;
     DOG.wag = 2.2;
     DOG.sit = 1;
     P.angle = Math.atan2(DOG.x - P.x, DOG.z - P.z);
@@ -10325,7 +10488,7 @@
       toastMsg = "Biscuit scarfs it down. Tail: maximum wag. · +" +
         gained + "xp · food ×" + G.food + " left";
     }
-    DOG.feedCd = 10;
+    DOG.feedCd = DOG_FEED_CD;
     DOG.hunger = 100;
     DOG.wag = 2.6;
     DOG.sit = 1;
@@ -12363,7 +12526,7 @@
       if (item.cls) btn.className = item.cls;
       btn.disabled = !!item.disabled;
       btn.innerHTML = item.label + "<small>" + item.small + "</small>";
-      bindAction(btn, item.fn);
+      bindAction(btn, item.fn, { scroll: true });
       menuBodyEl.appendChild(btn);
     });
     menuEl.hidden = false;
@@ -12540,10 +12703,10 @@
      tap itself from ever landing on these buttons. */
   bindAction(buildFireBtnEl, function () {
     if (buildCampfireHere()) closeSettings(); else renderSettings();
-  });
+  }, { scroll: true });
   bindAction(buildBenchBtnEl, function () {
     if (buildWorkbenchHere()) closeSettings(); else renderSettings();
-  });
+  }, { scroll: true });
   bindAction(ambienceBtnEl, function () {
     ensureAudio();
     var i = AMBIENCE_LEVELS.indexOf(G.ambVol);
@@ -12554,7 +12717,7 @@
         " — wind, birds, crickets after dark"
       : "Ambience off");
     saveGame();
-  });
+  }, { scroll: true });
   bindAction(qualityBtnEl, function () {
     /* Auto -> High -> Balanced -> Battery -> Auto */
     qualityMode = qualityMode === "auto" ? 0
@@ -12567,7 +12730,7 @@
     }
     renderQuality();
     tone(620, 780, 0.06, "sine", 0.04);
-  });
+  }, { scroll: true });
   bindAction(newGameBtnEl, function () {
     if (settingsUI.confirmNew) { startNewGame(); return; }
     settingsUI.confirmNew = true;
@@ -12580,7 +12743,7 @@
         renderSettings();
       }
     }, 4000);
-  });
+  }, { scroll: true });
   bindAction(boxBtnEl, function () {
     var b = nearestStorageBox(3.2);
     if (b) {
@@ -14294,7 +14457,11 @@
     if (Math.hypot(DOG.x - P.x, DOG.z - P.z) > 2.6) {
       toast("Biscuit is too far — call him closer"); return;
     }
-    if (DOG.hunger >= 90) { toast("Biscuit is full — belly rubs instead (P / PET)"); return; }
+    if (DOG.hunger >= 90) {
+      toast("Biscuit is full" +
+        (DOG.petCd <= 0 ? " — belly rubs instead (P / PET)" : ""));
+      return;
+    }
     var kind = G.rawFood > 0 ? "rawFood"
       : G.cookedFood > 0 ? "cookedFood" : G.food > 0 ? "food" : null;
     if (!kind) {
@@ -14727,7 +14894,7 @@
         coopSendTo(id, { t: "petAck", ok: false });
         return;
       }
-      DOG.petCd = 20; DOG.wag = 2.2; DOG.sit = 1; DOG.met = true;
+      DOG.petCd = DOG_PET_CD; DOG.wag = 2.2; DOG.sit = 1; DOG.met = true;
       dogHearts(6);
       addDogXP(10);
       toast(g.name + " petted Biscuit. Good boy. · +10xp");
@@ -14744,7 +14911,7 @@
       }
       var gained = (DOG.hunger < 55 ? 35 : 15) +
         (kind === "rawFood" ? 10 : kind === "cookedFood" ? 5 : 0);
-      DOG.feedCd = 10; DOG.hunger = 100; DOG.wag = 2.6; DOG.sit = 1;
+      DOG.feedCd = DOG_FEED_CD; DOG.hunger = 100; DOG.wag = 2.6; DOG.sit = 1;
       DOG.met = true;
       dogHearts(5);
       addDogXP(gained);
@@ -14876,7 +15043,7 @@
     }
     if (msg.t === "petAck") {
       if (msg.ok) {
-        DOG.petCd = 20; DOG.wag = 2.2;
+        DOG.petCd = DOG_PET_CD; DOG.wag = 2.2;
         dogHearts(6);
         tone(620, 880, 0.14, "sine", 0.06);
         toast("Biscuit leans into the scritches. Good boy. · +10xp");
@@ -14886,7 +15053,7 @@
     if (msg.t === "feedAck") {
       if (msg.ok && G[msg.kind] > 0) {
         G[msg.kind]--;
-        DOG.feedCd = 10; DOG.hunger = 100; DOG.wag = 2.6;
+        DOG.feedCd = DOG_FEED_CD; DOG.hunger = 100; DOG.wag = 2.6;
         dogHearts(5);
         tone(300, 180, 0.09, "square", 0.06);
         toast("Biscuit scarfs it down. Tail: maximum wag. · +" +
@@ -15354,13 +15521,13 @@
     } catch (e) {}
     bindAction(document.getElementById("coopHostBtn"), function () {
       ensureAudio(); coopHost();
-    });
+    }, { scroll: true });
     bindAction(document.getElementById("coopJoinBtn"), function () {
       ensureAudio(); coopJoin();
-    });
+    }, { scroll: true });
     bindAction(document.getElementById("coopLeaveBtn"), function () {
       ensureAudio(); coopLeave(false);
-    });
+    }, { scroll: true });
     var codeEl = document.getElementById("coopCode");
     if (codeEl) codeEl.addEventListener("keydown", function (e) {
       if (e.key === "Enter") { e.preventDefault(); coopJoin(); }
