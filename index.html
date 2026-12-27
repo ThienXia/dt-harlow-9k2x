@@ -226,6 +226,8 @@
   .coopBtn:disabled { opacity: .45; cursor: default; }
   #coopStatus { font-size: 12px; font-weight: 650; line-height: 1.45; color: #ffe9c9; margin: 0 2px 8px; }
   #coopStatus b { color: #ffd166; letter-spacing: .14em; }
+  #coopDiag { font-size: 11px; font-weight: 650; line-height: 1.45; color: #b9c4c9; margin: 0 2px 8px; }
+  #coopDiag:empty { display: none; }
   /* party pill: second row of the HUD stack, compact */
   #partyHud { padding: 6px 11px 7px; display: none; }
   #partyHud .partyTitle { font-size: 10.5px; font-weight: 800; letter-spacing: .07em; color: #ffd9a8; text-transform: uppercase; margin-bottom: 2px; }
@@ -483,8 +485,8 @@
   #invInfo { margin-top: 9px; font-size: 12px; line-height: 1.45; color: #ffe9c9; }
   #invInfo:empty, #invActions:empty { display: none; }
   #invFooter { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,240,214,.16); }
-  #invFooter button.danger { border-color: rgba(255,138,92,.65); color: #ffb59d; }
-  #invFooter button.confirm { background: #e4572e; border-color: #ffb59d; color: #fff7ea; }
+  #invFooter button.danger, #invActions button.danger { border-color: rgba(255,138,92,.65); color: #ffb59d; }
+  #invFooter button.confirm, #invActions button.confirm { background: #e4572e; border-color: #ffb59d; color: #fff7ea; }
   @media (max-width: 640px) {
     .invSlot { min-height: 50px; font-size: 10px; padding: 4px 2px; }
     .invSlot small { font-size: 9.5px; }
@@ -726,6 +728,7 @@
     <button id="coopJoinBtn" class="coopBtn" type="button">Join<small>enter the host's code</small></button>
   </div>
   <div id="coopStatus">Solo — host a room or join one with a 6-letter code. Up to 4 survivors.</div>
+  <div id="coopDiag"></div>
   <button id="coopLeaveBtn" class="settingsAction" type="button" hidden>Leave co-op<small>back to solo, your character stays saved</small></button>
   <div class="settingsLabel">Build</div>
   <button id="buildFireBtn" class="settingsAction" type="button">Build campfire<small>2 logs or 4 planks</small></button>
@@ -5252,7 +5255,10 @@
         : kind === "drop" ? "Dropped gear box" : "Storage box",
       items: items && items.length === STORAGE_SLOTS
         ? items : new Array(STORAGE_SLOTS).fill(null),
-      collider: collideCircle(x, z, 0.62),
+      /* take-only crates (drop/salvage/recovered) are walk-through:
+         they spawn at your feet and must never trap you. Only the
+         crafted storage box you deliberately place is solid. */
+      collider: kind === "crafted" ? collideCircle(x, z, 0.62) : null,
       despawnAt: kind === "salvage" || kind === "drop"
         ? performance.now() + Math.min(crateDespawnMs(kind),
             Math.max(1000, opts.despawnInMs || crateDespawnMs(kind)))
@@ -5269,8 +5275,10 @@
   function removeStorageBox(boxObj) {
     var i = storageBoxes.indexOf(boxObj);
     if (i >= 0) storageBoxes.splice(i, 1);
-    var ci = circleColliders.indexOf(boxObj.collider);
-    if (ci >= 0) circleColliders.splice(ci, 1);
+    if (boxObj.collider) {
+      var ci = circleColliders.indexOf(boxObj.collider);
+      if (ci >= 0) circleColliders.splice(ci, 1);
+    }
     world.remove(boxObj.group);
   }
   /* Phase 14 overflow: items you have no room for auto-drop into
@@ -5555,6 +5563,35 @@
     tone(480, 640, 0.08, "sine", 0.05);
     toast("Took ×" + moved + " from the crate" +
       (boxUsed(crate) > 0 ? " — bag full, the rest stays in the crate" : ""));
+    updateHUD();
+    return true;
+  }
+
+  /* Abandon a take-only crate: delete it and everything inside,
+     right now, timer or no timer. Co-op syncs immediately — a
+     guest asks the host (who broadcasts the removal), a host
+     broadcasts it; the snapshot reconcile is the backstop. */
+  function abandonCrate(crate) {
+    if (!isTakeOnlyCrate(crate)) return false;
+    var bx = crate.x, bz = crate.z, label = crate.label || "Crate";
+    var panelOpen = typeof invUI !== "undefined" && invUI.open &&
+      invUI.box === crate;
+    removeStorageBox(crate);
+    if (panelOpen) closeInvPanel();
+    if (COOP && COOP.mode === "guest") {
+      /* tombstone: an in-flight host snapshot taken before the
+         abandon must not respawn the crate under us */
+      COOP.boxTombstones = COOP.boxTombstones || [];
+      COOP.boxTombstones.push({ x: bx, z: bz,
+        until: performance.now() + 6000 });
+      coopSend({ t: "box", act: "abandon", x: bx, z: bz });
+    } else if (COOP && COOP.mode === "host" &&
+        typeof coopBroadcast === "function") {
+      coopBroadcast({ t: "boxGone", x: bx, z: bz });
+    }
+    toast(label + " abandoned — crate and everything in it deleted");
+    tone(320, 170, 0.14, "square", 0.06);
+    saveGame();
     updateHUD();
     return true;
   }
@@ -6593,11 +6630,11 @@
       invInfoEl.textContent = trunkMode
         ? "Gear rides with the vehicle. Store your two-handed weapon here to swap it."
         : invUI.box.kind === "salvage"
-          ? "Trunk gear from a dismantled vehicle. Take it to your bag, or move it to nearby crafted storage or a trunk — the crate can't be picked up or stored in, and anything left inside vanishes when the timer runs out."
+          ? "Trunk gear from a dismantled vehicle. Take it to your bag, or move it to nearby crafted storage or a trunk — the crate can't be picked up or stored in, and anything left inside vanishes when the timer runs out. You can walk through it, and Abandon deletes it early."
           : invUI.box.kind === "drop"
-            ? "Gear you had no room for, dropped at your feet. Take it to your bag, or move it to nearby crafted storage or a trunk — the box can't be picked up or stored in, and anything left inside vanishes when the timer runs out."
+            ? "Gear you had no room for, dropped at your feet. Take it to your bag, or move it to nearby crafted storage or a trunk — the box can't be picked up or stored in, and anything left inside vanishes when the timer runs out. You can walk through it, and Abandon deletes it early."
             : invUI.box.kind === "overflow"
-            ? "Your gear that didn't fit the bag. Take it out — the crate can't be picked up or stored in, and it clears away once emptied."
+            ? "Your gear that didn't fit the bag. Take it out — the crate can't be picked up or stored in, and it clears away once emptied. You can walk through it, and Abandon deletes it early."
             : "Store your two-handed weapon here to swap it.";
       if (isTakeOnlyCrate(invUI.box)) {
         var crateRef = invUI.box;
@@ -6608,6 +6645,21 @@
           "Move to nearby storage / trunk", function () {
             moveCrateToNearbyStorage(crateRef); renderInvPanel(true);
           }, "", crateMoveDestinations(crateRef).length === 0));
+        var abandonArmed = crateRef._abandonArmedAt &&
+          performance.now() - crateRef._abandonArmedAt < 5000;
+        invActionsEl.appendChild(actionButton(
+          abandonArmed ? "Tap again to delete crate + items"
+            : "Abandon crate — delete items", function () {
+            if (crateRef._abandonArmedAt &&
+                performance.now() - crateRef._abandonArmedAt < 5000) {
+              crateRef._abandonArmedAt = 0;
+              abandonCrate(crateRef);
+            } else {
+              crateRef._abandonArmedAt = performance.now();
+              toast("Abandon deletes the crate and everything in it — tap again to confirm");
+              renderInvPanel(true);
+            }
+          }, abandonArmed ? "confirm" : "danger"));
       }
       if (!isTakeOnlyCrate(invUI.box) && G.hasShotgun)
         invActionsEl.appendChild(actionButton(
@@ -18917,6 +18969,7 @@
     passengerCar: null, passengerSeat: 0,
     stateT: 0, snapT: 0, charT: 0, partyT: 0,
     respawnReadyAt: 0, guestCounter: 0, hostTries: 0,
+    busy: false, diag: "", connectTimer: null, boxTombstones: [],
     status: "Solo — host a room or join one with a 6-letter code. Up to 4 survivors."
   };
 
@@ -18947,6 +19000,78 @@
     if (el) el.innerHTML = html;
     coopRenderSettings();
   }
+  function coopSetDiag(text) {
+    COOP.diag = text || "";
+    var el = document.getElementById("coopDiag");
+    if (el) el.textContent = COOP.diag;
+  }
+  /* In-app browsers (Messenger/Facebook/Instagram…) frequently
+     block or break WebRTC data channels, so hosting/joining from
+     one can hang forever with no error. Name it and point at a
+     real browser instead of spinning silently. */
+  function coopWebviewName() {
+    var ua = (typeof navigator !== "undefined" && navigator.userAgent) || "";
+    if (/FBAN|FBAV|FB_IAB|Messenger/i.test(ua)) return "Messenger/Facebook";
+    if (/Instagram/i.test(ua)) return "Instagram";
+    if (/Line\//i.test(ua)) return "LINE";
+    if (/Snapchat/i.test(ua)) return "Snapchat";
+    if (/Twitter/i.test(ua)) return "X/Twitter";
+    if (/; wv\)/i.test(ua)) return "an in-app browser";
+    return "";
+  }
+  function coopWebviewHint() {
+    var w = coopWebviewName();
+    return w ? " You're in " + w + "'s in-app browser, where co-op " +
+      "(WebRTC) often can't connect — open this page in Chrome or " +
+      "Safari to host/join." : "";
+  }
+  function coopClearConnectTimer() {
+    if (COOP.connectTimer) {
+      clearTimeout(COOP.connectTimer);
+      COOP.connectTimer = null;
+    }
+  }
+  /* Fail a host/join attempt cleanly: tear down, then set the
+     error status AFTER coopLeave (which resets it to the solo
+     line — that used to swallow every error message). */
+  function coopFail(html, diag) {
+    coopClearConnectTimer();
+    coopLeave(true);
+    coopSetStatus(html);
+    coopSetDiag(diag || coopWebviewHint().trim());
+    toast(html.replace(/<[^>]+>/g, ""));
+  }
+  function coopErrorText(err, what) {
+    var t = err && err.type ? err.type : "";
+    if (t === "browser-incompatible")
+      return "This browser doesn't support co-op (WebRTC)." + coopWebviewHint();
+    if (t === "network" || t === "socket-error" || t === "socket-closed" ||
+        t === "server-error" || t === "disconnected")
+      return "Couldn't reach the co-op room service (" + t + ") — " +
+        "check your internet connection.";
+    if (t === "webrtc")
+      return "The direct connection to the other phone failed (WebRTC) — " +
+        "often a strict router/NAT or an in-app browser." + coopWebviewHint();
+    if (t === "ssl-unavailable")
+      return "Co-op needs a secure (https) page.";
+    return "Co-op " + what + " error" + (t ? " (" + t + ")" : "") + ".";
+  }
+  /* Watch the raw ICE state so a dead NAT traversal fails fast
+     with a reason instead of hanging on "Joining room…". */
+  function coopIceWatch(conn, label, onFailed) {
+    var pc = conn && conn.peerConnection;
+    if (!pc || !pc.addEventListener) return;
+    pc.addEventListener("iceconnectionstatechange", function () {
+      var st = pc.iceConnectionState;
+      if (st === "checking")
+        coopSetDiag(label + ": finding a direct path between phones (ICE checking)…");
+      else if (st === "connected" || st === "completed")
+        coopSetDiag(label + ": direct connection established.");
+      else if (st === "disconnected")
+        coopSetDiag(label + ": connection interrupted (ICE disconnected) — waiting…");
+      else if (st === "failed" && onFailed) onFailed();
+    });
+  }
   function coopRenderSettings() {
     var hostBtn = document.getElementById("coopHostBtn");
     var joinBtn = document.getElementById("coopJoinBtn");
@@ -18954,33 +19079,73 @@
     var codeIn = document.getElementById("coopCode");
     if (!hostBtn) return;
     var inCoop = !!COOP.mode;
-    hostBtn.disabled = inCoop;
-    joinBtn.disabled = inCoop;
-    if (codeIn) codeIn.disabled = inCoop;
-    if (leaveBtn) leaveBtn.hidden = !inCoop;
+    hostBtn.disabled = inCoop || COOP.busy;
+    joinBtn.disabled = inCoop || COOP.busy;
+    if (codeIn) codeIn.disabled = inCoop || COOP.busy;
+    if (leaveBtn) {
+      leaveBtn.hidden = !(inCoop || COOP.busy);
+      leaveBtn.innerHTML = COOP.busy && !inCoop
+        ? "Cancel connecting<small>stop and go back to solo</small>"
+        : "Leave co-op<small>back to solo, your character stays saved</small>";
+    }
     var el = document.getElementById("coopStatus");
     if (el && el.innerHTML !== COOP.status) el.innerHTML = COOP.status;
+    var dg = document.getElementById("coopDiag");
+    if (dg && dg.textContent !== COOP.diag) dg.textContent = COOP.diag;
   }
   function coopLoadPeer(cb) {
     if (typeof Peer !== "undefined" ||
         (typeof window !== "undefined" && window.__peerFactory)) { cb(); return; }
-    coopSetStatus("Loading co-op connection…");
+    coopSetDiag("Loading co-op connection library…");
+    var done = false;
+    var timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      coopFail("Couldn't load the co-op library in time — check your " +
+        "internet connection, then tap Host/Join again." + coopWebviewHint(),
+        "Timed out loading PeerJS from unpkg.com.");
+    }, 12000);
     var sc = document.createElement("script");
     sc.src = "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js";
-    sc.onload = function () { cb(); };
+    sc.onload = function () {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (typeof Peer === "undefined") {
+        coopFail("The co-op library loaded but didn't start." +
+          coopWebviewHint());
+        return;
+      }
+      cb();
+    };
     sc.onerror = function () {
-      var m = "Couldn't load PeerJS (offline?) — co-op needs internet " +
-        "for the room-code handshake.";
-      toast(m); coopSetStatus(m);
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      coopFail("Couldn't load the co-op library (offline?) — co-op " +
+        "needs internet for the room-code handshake. Tap Host/Join " +
+        "to retry." + coopWebviewHint());
     };
     document.head.appendChild(sc);
   }
+  /* Explicit ICE config, symmetric for host and guest: several
+     public STUN servers so one blocked/unreachable server doesn't
+     kill NAT traversal (the PeerJS default leans on one Google
+     STUN). No TURN relay is bundled, so very strict NATs can
+     still fail — those now fail fast with a clear message. */
+  var COOP_ICE_SERVERS = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" }
+  ];
   function coopMakePeer(id) {
+    var opts = { debug: 0, config: {
+      iceServers: COOP_ICE_SERVERS, iceCandidatePoolSize: 4 } };
     if (typeof window !== "undefined" && window.__peerFactory)
-      return window.__peerFactory(id);
+      return window.__peerFactory(id, opts);
     if (typeof Peer === "undefined")
       throw new Error("PeerJS didn't load (offline?) — co-op needs the PeerJS script");
-    return id ? new Peer(id) : new Peer();
+    return id ? new Peer(id, opts) : new Peer(opts);
   }
 
   /* ---------- local state / character ---------- */
@@ -19394,6 +19559,15 @@
             Math.hypot(b.x - x, b.z - z) < 1.6) found = b;
       });
       var items = deserializeSlots(bs[4], STORAGE_SLOTS);
+      if (!found && COOP.boxTombstones) {
+        var nowMs = performance.now();
+        COOP.boxTombstones = COOP.boxTombstones.filter(function (tb) {
+          return tb.until > nowMs;
+        });
+        if (COOP.boxTombstones.some(function (tb) {
+              return Math.hypot(tb.x - x, tb.z - z) < 1.6;
+            })) return;
+      }
       if (!found) {
         found = spawnStorageBox(x, z, coopClamp(bs[2], -7, 7, 0), items,
           { kind: kind,
@@ -19460,6 +19634,13 @@
       if (!boxObj || isTakeOnlyCrate(boxObj) || boxUsed(boxObj) > 0) return;
       removeStorageBox(boxObj);
       toast(g.name + " picked up a storage box");
+      saveGame();
+    } else if (msg.act === "abandon") {
+      if (!boxObj || !isTakeOnlyCrate(boxObj)) return;
+      var ax = boxObj.x, az = boxObj.z;
+      removeStorageBox(boxObj);
+      coopBroadcast({ t: "boxGone", x: ax, z: az });
+      toast(g.name + " abandoned a crate — deleted");
       saveGame();
     }
   }
@@ -20398,6 +20579,21 @@
     if (msg.t === "snareAck") { guestSnareAck(msg); return; }
     if (msg.t === "rackAck") { guestRackAck(msg); return; }
     if (msg.t === "npcAck") { guestNPCAck(msg); return; }
+    if (msg.t === "boxGone") {
+      var gx = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
+      var gz = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
+      COOP.boxTombstones = COOP.boxTombstones || [];
+      COOP.boxTombstones.push({ x: gx, z: gz,
+        until: performance.now() + 6000 });
+      for (var bi = storageBoxes.length - 1; bi >= 0; bi--) {
+        var bb = storageBoxes[bi];
+        if (isTakeOnlyCrate(bb) && Math.hypot(bb.x - gx, bb.z - gz) < 1.6) {
+          if (invUI.open && invUI.box === bb) closeInvPanel();
+          removeStorageBox(bb);
+        }
+      }
+      return;
+    }
     if (msg.t === "toast") toast(String(msg.msg || "").slice(0, 140));
   }
 
@@ -20410,51 +20606,109 @@
     return name;
   }
   function coopHost() {
-    if (COOP.mode) return;
+    if (COOP.mode || COOP.busy) return;
     coopReadName();
     COOP.code = coopMakeCode();
     COOP.hostTries = 0;
+    COOP.busy = true;
+    coopSetStatus("Opening room…");
+    coopSetDiag("Contacting the room broker…" + coopWebviewHint());
+    coopRenderSettings();
     coopLoadPeer(coopStartHostPeer);
   }
   function coopStartHostPeer() {
     var peer;
     try { peer = coopMakePeer("deadtown-" + COOP.code.toLowerCase()); }
-    catch (e) { toast(e.message); coopSetStatus(e.message); return; }
+    catch (e) { coopFail(e.message); return; }
     COOP.peer = peer;
     coopSetStatus("Opening room…");
+    coopSetDiag("Contacting the room broker…");
+    coopClearConnectTimer();
+    COOP.connectTimer = setTimeout(function () {
+      if (COOP.peer === peer && !COOP.mode)
+        coopFail("Couldn't open a room — the room service didn't " +
+          "answer in 15 seconds. Check your internet, then tap " +
+          "Host to retry." + coopWebviewHint(),
+          "Host timed out waiting for the broker to confirm the room.");
+    }, 15000);
     peer.on("open", function () {
+      if (COOP.peer !== peer) return;
+      coopClearConnectTimer();
+      COOP.busy = false;
       COOP.mode = "host";
       COOP.myId = "local";
       COOP.colorIdx = 0;
       coopSetStatus("Hosting room <b>" + COOP.code + "</b> — friends join " +
         "with that code (gear menu → Co-op). You're the host: your " +
-        "world, zombies and Biscuit are shared.");
+        "world, zombies and Biscuit are shared." + coopWebviewHint());
+      coopSetDiag("Room open · broker connected · waiting for friends to join.");
       toast("Co-op room " + COOP.code + " open — share the code!");
       tone(660, 990, 0.14, "sine", 0.07);
       coopRenderParty();
+      coopRenderSettings();
     });
     peer.on("connection", function (conn) { coopHostConnection(conn); });
     peer.on("error", function (err) {
-      if (err && err.type === "unavailable-id" && COOP.hostTries < 6) {
+      if (COOP.peer !== peer) return;
+      if (err && err.type === "unavailable-id" && COOP.hostTries < 6 &&
+          !COOP.mode) {
         COOP.hostTries++;
         COOP.code = coopMakeCode();
+        coopSetDiag("That room code was taken — trying " + COOP.code + "…");
         try { peer.destroy(); } catch (e) {}
         coopStartHostPeer();
         return;
       }
-      var m = "Co-op host error: " + (err && err.type ? err.type : err);
-      toast(m); coopSetStatus(m);
-      if (!COOP.mode) coopLeave(true);
+      if (COOP.mode === "host") {
+        /* already hosting: a broker hiccup shouldn't kill the room;
+           existing guests are direct P2P and stay connected */
+        coopSetDiag("Broker error (" + (err && err.type || "unknown") +
+          ") — room " + COOP.code + " stays open for connected " +
+          "friends; new joins may fail until it recovers.");
+        toast("Co-op broker hiccup — room stays open");
+        return;
+      }
+      coopFail(coopErrorText(err, "host") + " Tap Host to retry.",
+        "Host failed before the room opened (" +
+        (err && err.type || "unknown") + ").");
     });
     peer.on("disconnected", function () {
+      if (COOP.peer !== peer) return;
+      coopSetDiag("Broker connection dropped — reconnecting… " +
+        (COOP.mode === "host"
+          ? "Connected friends stay in; new joins wait for the broker."
+          : ""));
       try { peer.reconnect(); } catch (e) {}
     });
   }
   function coopHostConnection(conn) {
     var guestId = null;
+    coopSetDiag("A friend is connecting to room " + COOP.code + "…");
+    var helloTimer = setTimeout(function () {
+      if (guestId) return;
+      coopSetDiag("A join attempt timed out before saying hello — " +
+        "often an in-app browser (Messenger/Facebook) blocking " +
+        "WebRTC. Ask them to open the page in Chrome/Safari and retry.");
+      toast("A join attempt didn't finish — they may need Chrome/Safari");
+      try { conn.close(); } catch (e) {}
+    }, 12000);
+    coopIceWatch(conn, "Guest connection", function () {
+      if (guestId) { coopHostDropGuest(guestId, false); return; }
+      clearTimeout(helloTimer);
+      coopSetDiag("A friend's direct connection failed (ICE) — " +
+        "strict NAT/router or an in-app browser. Ask them to retry " +
+        "from Chrome/Safari, ideally on the same Wi-Fi.");
+      toast("A friend couldn't connect directly — Chrome/Safari + same Wi-Fi helps");
+      try { conn.close(); } catch (e) {}
+    });
+    conn.on("open", function () {
+      if (!guestId)
+        coopSetDiag("Friend's data channel is open — waiting for hello…");
+    });
     conn.on("data", function (msg) {
       if (!guestId) {
         if (!msg || msg.t !== "hello") return;
+        clearTimeout(helloTimer);
         var name = coopCleanName(msg.name, "Guest");
         /* same name already connected: replace the stale connection */
         Object.keys(COOP.guests).forEach(function (id) {
@@ -20497,15 +20751,18 @@
           coopPlayerCount() + "/4)" });
         coopSetStatus("Hosting room <b>" + COOP.code + "</b> · " +
           coopPlayerCount() + "/4 survivors in town.");
+        coopSetDiag("Connected · " + name + " is in the party.");
         coopRenderParty();
         return;
       }
       coopHostHandle(guestId, msg);
     });
     conn.on("close", function () {
+      clearTimeout(helloTimer);
       if (guestId) coopHostDropGuest(guestId, false);
     });
     conn.on("error", function () {
+      clearTimeout(helloTimer);
       if (guestId) coopHostDropGuest(guestId, false);
     });
   }
@@ -20542,7 +20799,7 @@
     coopRenderParty();
   }
   function coopJoin() {
-    if (COOP.mode) return;
+    if (COOP.mode || COOP.busy) return;
     coopReadName();
     var codeEl = document.getElementById("coopCode");
     var code = String(codeEl ? codeEl.value : "")
@@ -20552,21 +20809,66 @@
       return;
     }
     COOP.code = code;
-    coopLoadPeer(function () { coopStartJoinPeer(code); });
+    COOP.busy = true;
+    coopSetStatus("Joining room <b>" + code + "</b>…");
+    coopSetDiag("Contacting the room broker…" + coopWebviewHint());
+    coopRenderSettings();
+    coopLoadPeer(function () { coopStartJoinPeer(code, 0); });
   }
-  function coopStartJoinPeer(code) {
+  function coopStartJoinPeer(code, attempt) {
     if (COOP.mode) return;
+    attempt = attempt || 0;
     var peer;
     try { peer = coopMakePeer(null); }
-    catch (e) { toast(e.message); coopSetStatus(e.message); return; }
+    catch (e) { coopFail(e.message); return; }
     COOP.peer = peer;
-    coopSetStatus("Joining room <b>" + code + "</b>…");
-    var welcomed = false;
+    COOP.busy = true;
+    coopSetStatus("Joining room <b>" + code + "</b>…" +
+      (attempt ? " (retry " + (attempt + 1) + "/2)" : ""));
+    coopSetDiag("Contacting the room broker…");
+    coopRenderSettings();
+    var welcomed = false, settled = false;
+    function failJoin(html, diag, retryable) {
+      if (welcomed || settled || COOP.peer !== peer) return;
+      settled = true;
+      coopClearConnectTimer();
+      if (retryable && attempt < 1) {
+        if (COOP.conn) { try { COOP.conn.close(); } catch (e) {} COOP.conn = null; }
+        try { peer.destroy(); } catch (e) {}
+        if (COOP.peer === peer) COOP.peer = null;
+        coopSetStatus("Couldn't reach room <b>" + code +
+          "</b> yet — retrying once…");
+        coopSetDiag(diag || "First attempt failed — retrying with a fresh connection…");
+        coopRenderSettings();
+        setTimeout(function () {
+          if (!COOP.mode && COOP.busy) coopStartJoinPeer(code, attempt + 1);
+        }, 800);
+        return;
+      }
+      coopFail(html + " Tap Join to try again." + coopWebviewHint(), diag);
+    }
+    coopClearConnectTimer();
+    COOP.connectTimer = setTimeout(function () {
+      failJoin("Joining room <b>" + code + "</b> timed out — the host " +
+        "may have closed the game, or the direct connection between " +
+        "phones couldn't get through (strict NAT / in-app browser).",
+        "Join timed out after 15s (attempt " + (attempt + 1) + "/2).",
+        true);
+    }, 15000);
     peer.on("open", function () {
+      if (COOP.peer !== peer || settled) return;
+      coopSetDiag("Broker connected · contacting host of room " + code + "…");
       var conn = peer.connect("deadtown-" + code.toLowerCase(),
         { reliable: true });
       COOP.conn = conn;
+      coopIceWatch(conn, "Host connection", function () {
+        failJoin("The direct connection to the host failed (ICE) — " +
+          "strict router/NAT or an in-app browser is the usual cause. " +
+          "Same Wi-Fi as the host helps most.",
+          "ICE failed connecting to room " + code + ".", true);
+      });
       conn.on("open", function () {
+        coopSetDiag("Data channel open · saying hello, waiting for the host's welcome…");
         try {
           conn.send({ t: "hello", name: COOP.myName,
                       character: coopSerializeCharacter() });
@@ -20575,6 +20877,9 @@
       conn.on("data", function (msg) {
         if (msg && msg.t === "welcome" && !welcomed) {
           welcomed = true;
+          settled = true;
+          coopClearConnectTimer();
+          COOP.busy = false;
           COOP.mode = "guest";
           COOP.myId = msg.id;
           COOP.colorIdx = Math.floor(coopClamp(msg.colorIdx, 0, 3, 1));
@@ -20593,9 +20898,12 @@
           coopSetStatus("In room <b>" + COOP.code + "</b> with " +
             COOP.hostName + " hosting. Your bag, XP and perks are yours; " +
             "zombies and Biscuit are shared.");
+          coopSetDiag("Connected · data channel open with " +
+            COOP.hostName + ".");
           tone(660, 990, 0.14, "sine", 0.07);
           coopSendState(true);
           coopRenderParty();
+          coopRenderSettings();
           return;
         }
         coopGuestHandle(msg);
@@ -20603,38 +20911,43 @@
       conn.on("close", function () {
         if (COOP.mode === "guest") {
           toast("Host connection lost — back to solo");
-          coopLeave(true);
-        } else if (!welcomed) {
-          coopSetStatus("Couldn't reach room <b>" + code +
-            "</b> — check the code and that the host is hosting.");
-          coopLeave(true);
+          coopLeave(true, "Host connection lost — back to solo. " +
+            "Rejoin with code <b>" + code + "</b> if they're hosting again.");
+        } else {
+          failJoin("Couldn't reach room <b>" + code + "</b> — check " +
+            "the code and that the host is still hosting.",
+            "Connection to room " + code + " closed before welcome.",
+            true);
         }
       });
-      conn.on("error", function () {
-        if (!welcomed) {
-          coopSetStatus("Couldn't join room <b>" + code + "</b>.");
-          coopLeave(true);
-        }
+      conn.on("error", function (err) {
+        failJoin(coopErrorText(err, "join"),
+          "Connection error joining room " + code + ".", true);
       });
     });
     peer.on("error", function (err) {
+      if (welcomed || COOP.peer !== peer) return;
       if (err && err.type === "peer-unavailable") {
-        coopSetStatus("No room <b>" + code + "</b> found — check the " +
-          "code, and that the host tapped Host first.");
-        toast("Room " + code + " not found");
+        failJoin("No room <b>" + code + "</b> found — check the code, " +
+          "and that the host tapped Host and still has the game open. " +
+          "If the host opened the link inside Messenger/Facebook, ask " +
+          "them to open it in Chrome/Safari and host again.",
+          "Broker has no room " + code + " (peer-unavailable).", false);
       } else {
-        coopSetStatus("Co-op join error: " + (err && err.type ? err.type : err));
+        failJoin(coopErrorText(err, "join"),
+          "Join failed (" + (err && err.type || "unknown") + ").",
+          !(err && err.type === "browser-incompatible"));
       }
-      if (!welcomed) coopLeave(true);
     });
-    setTimeout(function () {
-      if (!welcomed && COOP.peer === peer && !COOP.mode) {
-        coopSetStatus("Joining timed out — check the code and try again.");
-        coopLeave(true);
-      }
-    }, 15000);
+    peer.on("disconnected", function () {
+      if (welcomed || COOP.peer !== peer) return;
+      coopSetDiag("Broker connection dropped — reconnecting…");
+      try { peer.reconnect(); } catch (e) {}
+    });
   }
-  function coopLeave(quiet) {
+  function coopLeave(quiet, statusHtml) {
+    coopClearConnectTimer();
+    COOP.busy = false;
     if (COOP.mode === "guest") coopSend({ t: "bye" });
     if (COOP.passengerCar) {
       COOP.passengerCar = null; COOP.passengerSeat = 0;
@@ -20656,11 +20969,13 @@
     COOP.myId = "local";
     COOP.colorIdx = 0;
     LOCAL_PLAYER_ID = "local";
-    coopSetStatus("Solo — host a room or join one with a 6-letter code. Up to 4 survivors.");
+    coopSetStatus(statusHtml ||
+      "Solo — host a room or join one with a 6-letter code. Up to 4 survivors.");
+    if (!statusHtml) coopSetDiag(coopWebviewHint().trim());
     coopRenderParty();
+    coopRenderSettings();
     if (!quiet) toast("Left co-op — solo again, character saved");
   }
-
   /* ---------- party HUD ---------- */
   function coopRenderParty() {
     var el = document.getElementById("partyHud");
@@ -20874,6 +21189,7 @@
     window.addEventListener("pagehide", function () {
       if (COOP.mode === "guest") coopSend({ t: "bye" });
     });
+    if (coopWebviewName()) coopSetDiag(coopWebviewHint().trim());
     coopRenderSettings();
   })();
 
@@ -20944,6 +21260,7 @@
     isTakeOnlyCrate: isTakeOnlyCrate, crateSecondsLeft: crateSecondsLeft,
     updateSalvageCrates: updateSalvageCrates,
     takeAllFromCrate: takeAllFromCrate,
+    abandonCrate: abandonCrate,
     moveCrateToNearbyStorage: moveCrateToNearbyStorage,
     crateMoveDestinations: crateMoveDestinations,
     SALVAGE_DESPAWN_MS: SALVAGE_DESPAWN_MS,
@@ -21034,6 +21351,7 @@
     coopEnterPassenger: coopEnterPassenger,
     coopExitPassenger: coopExitPassenger,
     coopMakeCode: coopMakeCode, coopCleanName: coopCleanName,
+    coopWebviewName: coopWebviewName, coopFail: coopFail,
     QUEST: QUEST, MARA: MARA, SNARES: SNARES,
     NPCS: NPCS, npcById: npcById,
     getFollower: function () { return FOLLOWER; },
