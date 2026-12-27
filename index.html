@@ -1069,7 +1069,12 @@
     /* pet levels: XP from petting/feeding, hunger is internal only
        (no bar — he whines when hungry), Lv3+ he bites zombies */
     xp: 0, hunger: 78, petCd: 0, feedCd: 0, whineCd: 0, hungryToastAt: -99,
-    atkCd: 0, lungeT: 0, lungeTarget: null, lungeHitDone: true
+    atkCd: 0, lungeT: 0, lungeTarget: null, lungeHitDone: true,
+    /* Phase 14: "follow" (default companion) · "camp" (waiting by a
+       placed campfire while a human follower is with you) ·
+       "hidden" (no campfire placed yet — he appears by the next
+       one you light). One follower total, Biscuit included. */
+    mode: "follow"
   };
 
   /* Phase 13 state, declared early so save/load (mid-file) can
@@ -1088,6 +1093,16 @@
   var DRYING_RACKS = [];  /* hide racks {x,z,angle,drying:[sec],ready,group,collider} */
   var savedRacks = null;  /* restored once the rack builder exists */
   var dialogueOpen = false;
+  /* Phase 14 roaming survivors, declared early so save/load
+     (mid-file) can restore them; models + brains build further
+     down. FOLLOWER is the local player's one companion:
+     "dog" (Biscuit) · an NPC id · null (nobody — Biscuit waits
+     at camp until talked to). Guests track theirs host-side
+     through npc.followerOf. */
+  var NPCS = [];
+  var FOLLOWER = "dog";
+  var savedNPCs = null;   /* restored once the NPC builder exists */
+  var dialogueTarget = null; /* {type:"mara"} | {type:"npc",npc} | {type:"dog"} */
 
   /* ---------------- ground, road, sidewalks ---------------- */
   var world = new THREE.Group(); scene.add(world);
@@ -5034,6 +5049,12 @@
       cars.map(function (c) {
         ensureVehicleState(c);
         return [c.locked ? 1 : 0, c.access, c.trunkItems];
+      }),
+      NPCS.map(function (n) {
+        return [n.slots, n.bag, n.armor, n.accessory,
+          n.food, n.rawFood, n.cookedFood, n.bandages,
+          n.hasPistol ? 1 : 0, n.mag, n.hasShotgun ? 1 : 0, n.shellMag,
+          n.hasBow ? 1 : 0, Math.round(n.hp), Math.round(n.hunger)];
       })]);
   }
 
@@ -5154,9 +5175,17 @@
        it straight to nearby crafted storage / a trunk.
      - "overflow": migration gear that didn't fit the bag. Also
        take-only and not pickupable, but it never despawns on a
-       timer — it stays until emptied so nobody loses their gear. */
+       timer — it stays until emptied so nobody loses their gear.
+     - "drop" (Phase 14): anything you gain with no room for it —
+       loot, food over the cap, crafting results, rewards — auto-
+       drops into a take-only gear box at your feet instead of
+       being refused or left behind. Despawns in 4 minutes with a
+       45-second warning; grabbing more overflow nearby merges
+       into the same box and refreshes its timer. */
   var SALVAGE_DESPAWN_MS = 120000, SALVAGE_WARN_MS = 30000;
-  var storageLabelTex = null, salvageLabelTex = null, overflowLabelTex = null;
+  var DROP_DESPAWN_MS = 240000, DROP_WARN_MS = 45000;
+  var storageLabelTex = null, salvageLabelTex = null, overflowLabelTex = null,
+      dropLabelTex = null;
   function buildStorageBoxMesh(kind) {
     if (!storageLabelTex)
       storageLabelTex = signTex(["STORAGE"], "#6b4a2c", "#f7ecd4", "#c09a66", 384, 128);
@@ -5164,12 +5193,16 @@
       salvageLabelTex = signTex(["SALVAGE"], "#3d4348", "#ffd9a8", "#e87a2e", 384, 128);
     if (!overflowLabelTex)
       overflowLabelTex = signTex(["RECOVERED"], "#33465c", "#dcecf7", "#7fb2d9", 384, 128);
+    if (!dropLabelTex)
+      dropLabelTex = signTex(["DROPPED"], "#4a3a1c", "#fff3d6", "#f2b544", 384, 128);
     var g = new THREE.Group();
     var wood = kind === "salvage" ? mat(0x6e767d, 0.55, 0.55)
       : kind === "overflow" ? mat(0x5d7488, 0.8)
+      : kind === "drop" ? mat(0x8a6a34, 0.85)
       : mat(0xa97c50, 0.9);
     var woodDark = kind === "salvage" ? mat(0xe87a2e, 0.7)
       : kind === "overflow" ? mat(0x42586c, 0.85)
+      : kind === "drop" ? mat(0xf2b544, 0.7)
       : mat(0x8a5f36, 0.9);
     rbox(g, 1.15, 0.72, 0.82, wood, 0, 0.4, 0, 0.04);
     [-0.24, 0, 0.24].forEach(function (dy) {
@@ -5182,16 +5215,22 @@
     });
     plane(g, 0.78, 0.26, new THREE.MeshStandardMaterial({
       map: kind === "salvage" ? salvageLabelTex
-        : kind === "overflow" ? overflowLabelTex : storageLabelTex,
+        : kind === "overflow" ? overflowLabelTex
+        : kind === "drop" ? dropLabelTex : storageLabelTex,
       roughness: 0.85
     }), 0, 0.44, 0.425).castShadow = false;
     return g;
   }
   function isTakeOnlyCrate(b) {
-    return !!b && (b.kind === "salvage" || b.kind === "overflow");
+    return !!b && (b.kind === "salvage" || b.kind === "overflow" ||
+      b.kind === "drop");
+  }
+  function crateDespawnMs(kind) {
+    return kind === "drop" ? DROP_DESPAWN_MS : SALVAGE_DESPAWN_MS;
   }
   function crateSecondsLeft(b) {
-    if (!b || b.kind !== "salvage" || !b.despawnAt) return null;
+    if (!b || (b.kind !== "salvage" && b.kind !== "drop") ||
+        !b.despawnAt) return null;
     return Math.max(0, Math.ceil((b.despawnAt - performance.now()) / 1000));
   }
   function fmtCountdown(sec) {
@@ -5200,8 +5239,8 @@
   }
   function spawnStorageBox(x, z, angle, items, opts) {
     opts = opts || {};
-    var kind = opts.kind === "salvage" || opts.kind === "overflow"
-      ? opts.kind : "crafted";
+    var kind = opts.kind === "salvage" || opts.kind === "overflow" ||
+      opts.kind === "drop" ? opts.kind : "crafted";
     var g = buildStorageBoxMesh(kind);
     g.position.set(x, 0, z);
     g.rotation.y = angle || 0;
@@ -5209,13 +5248,14 @@
     var boxObj = {
       x: x, z: z, angle: angle || 0, group: g, kind: kind,
       label: kind === "salvage" ? "Salvage crate"
-        : kind === "overflow" ? "Recovered gear crate" : "Storage box",
+        : kind === "overflow" ? "Recovered gear crate"
+        : kind === "drop" ? "Dropped gear box" : "Storage box",
       items: items && items.length === STORAGE_SLOTS
         ? items : new Array(STORAGE_SLOTS).fill(null),
       collider: collideCircle(x, z, 0.62),
-      despawnAt: kind === "salvage"
-        ? performance.now() + Math.min(SALVAGE_DESPAWN_MS,
-            Math.max(1000, opts.despawnInMs || SALVAGE_DESPAWN_MS))
+      despawnAt: kind === "salvage" || kind === "drop"
+        ? performance.now() + Math.min(crateDespawnMs(kind),
+            Math.max(1000, opts.despawnInMs || crateDespawnMs(kind)))
         : 0,
       warned: false,
       /* co-op reconcile grace: a box a guest just placed locally
@@ -5232,6 +5272,100 @@
     var ci = circleColliders.indexOf(boxObj.collider);
     if (ci >= 0) circleColliders.splice(ci, 1);
     world.remove(boxObj.group);
+  }
+  /* Phase 14 overflow: items you have no room for auto-drop into
+     a take-only gear box at your feet (despawns in a few minutes,
+     warning first — same crate system as salvage). Nearby drops
+     merge into one box and refresh its timer. Returns a short
+     note for the caller's toast, or "" when nothing dropped. */
+  function dropOverflow(items, x, z) {
+    var list = (items || []).filter(function (it) {
+      return it && it.id && it.qty > 0;
+    });
+    if (!list.length) return "";
+    var px = x == null ? P.x : x, pz = z == null ? P.z : z;
+    var names = list.map(function (it) {
+      return itemDef(it.id).name.toLowerCase() + " ×" + it.qty;
+    }).join(", ");
+    var queue = list.map(function (it) {
+      var o = { id: it.id, qty: it.qty };
+      if (it.dur != null) o.dur = it.dur;
+      if (it.fuel != null) o.fuel = it.fuel;
+      return o;
+    });
+    var guard = 0;
+    while (queue.length && guard++ < 4) {
+      var boxObj = null, bestD = 4.2;
+      storageBoxes.forEach(function (b) {
+        if (b.kind !== "drop") return;
+        var d = Math.hypot(b.x - px, b.z - pz);
+        if (d < bestD && boxUsed(b) < STORAGE_SLOTS) { bestD = d; boxObj = b; }
+      });
+      var fresh = !boxObj;
+      if (fresh) {
+        var ang = Math.atan2(px - P.x, pz - P.z);
+        var spots = [[0.9, 0.9], [-0.9, 0.9], [0.9, -0.9], [-0.9, -0.9],
+                     [1.6, 0], [-1.6, 0], [0, 1.6], [0, -1.6]];
+        var bx = px + 0.9, bz = pz + 0.9;
+        for (var si = 0; si < spots.length; si++) {
+          var cx2 = px + spots[si][0], cz2 = pz + spots[si][1];
+          if (cx2 > BOUNDS.minX && cx2 < BOUNDS.maxX &&
+              cz2 > BOUNDS.minZ && cz2 < BOUNDS.maxZ &&
+              !isBlocked(cx2, cz2, 0.66)) { bx = cx2; bz = cz2; break; }
+        }
+        boxObj = spawnStorageBox(bx, bz, ang, null, { kind: "drop" });
+        spawnChips(bx, 0.8, bz, 6);
+      }
+      var next = [];
+      queue.forEach(function (it) {
+        var added = addToSlots(boxObj.items, it.id, it.qty, it);
+        if (added < it.qty) {
+          var left = { id: it.id, qty: it.qty - added };
+          if (it.dur != null) left.dur = it.dur;
+          if (it.fuel != null) left.fuel = it.fuel;
+          next.push(left);
+        }
+      });
+      /* merging refreshes the despawn timer */
+      boxObj.despawnAt = performance.now() + DROP_DESPAWN_MS;
+      boxObj.warned = false;
+      if (COOP && COOP.mode === "guest") {
+        if (fresh) coopSend({ t: "box", act: "place", x: boxObj.x,
+          z: boxObj.z, angle: boxObj.angle, kind: "drop",
+          items: serializeSlots(boxObj.items) });
+        else coopSendBoxItems(boxObj);
+      }
+      queue = next;
+    }
+    tone(420, 300, 0.09, "square", 0.05);
+    saveGameSoon();
+    return "no room for " + names +
+      " — dropped in a gear box at your feet (gold on the minimap, " +
+      "despawns in " + fmtCountdown(DROP_DESPAWN_MS / 1000) + ")";
+  }
+  /* add to the bag; whatever doesn't fit drops at your feet.
+     Returns {added, note} — note is "" when everything fit. */
+  function addItemOrDrop(id, qty, extra) {
+    var added = addItem(id, qty, extra);
+    var note = "";
+    if (added < qty) {
+      var left = { id: id, qty: qty - added };
+      if (extra && extra.dur != null) left.dur = extra.dur;
+      if (extra && extra.fuel != null) left.fuel = extra.fuel;
+      note = dropOverflow([left]);
+    }
+    return { added: added, note: note };
+  }
+  /* food gains over the pack cap drop as food items instead of
+     vanishing or staying behind. kind: food|rawFood|cookedFood */
+  function gainFoodOrDrop(kind, qty) {
+    var room = Math.max(0, FOOD_CAP - foodTotal());
+    var take = Math.min(room, qty);
+    G[kind] += take;
+    var note = "";
+    if (take < qty)
+      note = dropOverflow([{ id: kind, qty: qty - take }]);
+    return { added: take, note: note };
   }
   function nearestStorageBox(maxD) {
     var best = null, bestD = maxD || 3.2;
@@ -5275,7 +5409,9 @@
     if (isTakeOnlyCrate(boxObj)) {
       toast(boxObj.kind === "salvage"
         ? "Salvage crates can't be picked up — take the gear out before it despawns"
-        : "Recovered gear crates can't be picked up — take the gear out");
+        : boxObj.kind === "drop"
+          ? "Dropped gear boxes can't be picked up — take the gear out before it despawns"
+          : "Recovered gear crates can't be picked up — take the gear out");
       tone(240, 190, 0.1, "square", 0.05);
       return false;
     }
@@ -5304,13 +5440,16 @@
       var b = storageBoxes[i];
       if (!isTakeOnlyCrate(b)) continue;
       var used = boxUsed(b);
-      if (!guest && b.kind === "salvage" && b.despawnAt && now >= b.despawnAt) {
+      var timed = b.kind === "salvage" || b.kind === "drop";
+      if (!guest && timed && b.despawnAt && now >= b.despawnAt) {
         var panelOpen = typeof invUI !== "undefined" && invUI.open &&
           invUI.box === b;
         removeStorageBox(b);
         if (panelOpen) closeInvPanel();
         if (used > 0) {
-          toast("The salvage crate despawned — gear left in it is gone");
+          toast(b.kind === "drop"
+            ? "The dropped gear box despawned — gear left in it is gone"
+            : "The salvage crate despawned — gear left in it is gone");
           tone(320, 170, 0.16, "square", 0.07);
         }
         saveGame();
@@ -5324,25 +5463,30 @@
           closeInvPanel();
           toast(b.kind === "salvage"
             ? "Salvage crate emptied — it breaks down"
-            : "Recovered gear crate emptied — cleared away");
+            : b.kind === "drop"
+              ? "Dropped gear box emptied — cleared away"
+              : "Recovered gear crate emptied — cleared away");
         }
         saveGame();
         continue;
       }
       /* live countdown in the open panel title, without rebuilding
          the panel (a rebuild would fight the player's taps) */
-      if (b.kind === "salvage" && typeof invUI !== "undefined" &&
+      if (timed && typeof invUI !== "undefined" &&
           invUI.open && invUI.box === b &&
           typeof invTitleEl !== "undefined" && invTitleEl) {
-        var title = "Salvage crate — despawns in " +
-          fmtCountdown(crateSecondsLeft(b) || 0);
+        var title = (b.kind === "drop" ? "Dropped gear box" : "Salvage crate") +
+          " — despawns in " + fmtCountdown(crateSecondsLeft(b) || 0);
         if (invTitleEl.textContent !== title)
           invTitleEl.textContent = title;
       }
-      if (b.kind === "salvage" && !b.warned && b.despawnAt &&
-          b.despawnAt - now <= SALVAGE_WARN_MS) {
+      var warnMs = b.kind === "drop" ? DROP_WARN_MS : SALVAGE_WARN_MS;
+      if (timed && !b.warned && b.despawnAt &&
+          b.despawnAt - now <= warnMs) {
         b.warned = true;
-        toast("Salvage crate despawns in 30 seconds — gear still inside will be lost");
+        toast((b.kind === "drop" ? "Dropped gear box" : "Salvage crate") +
+          " despawns in " + Math.round(warnMs / 1000) +
+          " seconds — gear still inside will be lost (gold square on the minimap)");
         tone(880, 660, 0.12, "square", 0.07);
         tone(880, 660, 0.12, "square", 0.07, 0.18);
       }
@@ -5426,7 +5570,7 @@
   }
   function takeOnlyToast(boxObj) {
     toast(storageLabel(boxObj) + " is take-only — gear comes out, " +
-      "nothing goes in" + (boxObj.kind === "salvage"
+      "nothing goes in" + (boxObj.kind === "salvage" || boxObj.kind === "drop"
         ? ", and it despawns in " + fmtCountdown(crateSecondsLeft(boxObj) || 0)
         : ""));
     tone(240, 190, 0.1, "square", 0.05);
@@ -5570,20 +5714,16 @@
         craftHaveLabel("planks", "planks"));
       return;
     }
-    if (!canAddItem("storageBox", 1,
-        craftBagRemovals([{ id: "planks", qty: 8 }]))) {
-      bagFullToast("the box needs a free slot — it doesn't stack");
-      return;
-    }
     var paidBox = payCraftCost([{ id: "planks", qty: 8 }]);
-    addItem("storageBox", 1);
+    var boxDrop = addItemOrDrop("storageBox", 1);
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 8);
     tone(190, 120, 0.09, "square", 0.1);
     tone(520, 760, 0.12, "sine", 0.06, 0.16);
     addXP("wood", 10);
     toast("Wooden storage box crafted — open your bag and tap it to place (15 storage slots)" +
-      storagePaidNote(paidBox));
+      storagePaidNote(paidBox) +
+      (boxDrop.note ? " · Bag full — " + boxDrop.note : ""));
     updateHUD();
   }
   function craftToolSet() {
@@ -5601,21 +5741,17 @@
         craftHaveLabel("planks", "planks"));
       return;
     }
-    if (!canAddItem("toolSet", 1,
-        craftBagRemovals([{ id: "logs", qty: 5 }, { id: "planks", qty: 10 }]))) {
-      bagFullToast("the tool set needs a free slot");
-      return;
-    }
     var paidTools = payCraftCost(
       [{ id: "logs", qty: 5 }, { id: "planks", qty: 10 }]);
-    addItem("toolSet", 1, { dur: 3 });
+    var toolDrop = addItemOrDrop("toolSet", 1, { dur: 3 });
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 8);
     tone(190, 120, 0.09, "square", 0.1);
     tone(700, 980, 0.12, "sine", 0.06, 0.16);
     addXP("wood", 14);
     toast("Wooden tool set crafted — dismantle 3 vehicles with it (steering-wheel menu by a vehicle)" +
-      storagePaidNote(paidTools));
+      storagePaidNote(paidTools) +
+      (toolDrop.note ? " · Bag full — " + toolDrop.note : ""));
     updateHUD();
   }
   function bestToolSet() {
@@ -5642,20 +5778,16 @@
         ". Dismantle vehicles for metal (steering-wheel menu)");
       return false;
     }
-    if (!canAddItem("lockpick", 1,
-        craftBagRemovals([{ id: "metal", qty: 3 }]))) {
-      bagFullToast("the lockpick needs a free slot — it doesn't stack");
-      return false;
-    }
     var paidPick = payCraftCost([{ id: "metal", qty: 3 }]);
-    addItem("lockpick", 1, { dur: 5 });
+    var pickDrop = addItemOrDrop("lockpick", 1, { dur: 5 });
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 6);
     tone(880, 660, 0.09, "square", 0.07);
     tone(1320, 1760, 0.11, "sine", 0.06, 0.1);
     toast("Lockpick crafted — 5 attempts in it. Locked vehicles: " +
       "steering-wheel menu → Lockpick to unlock" +
-      storagePaidNote(paidPick));
+      storagePaidNote(paidPick) +
+      (pickDrop.note ? " · Bag full — " + pickDrop.note : ""));
     updateHUD();
     return true;
   }
@@ -5710,19 +5842,15 @@
       tone(220, 180, 0.12, "square", 0.05);
       return false;
     }
-    if (!canAddItem(id, 1, craftBagRemovals(recipe.costs))) {
-      bagFullToast("the " + itemDef(id).name.toLowerCase() +
-        " needs a free slot — it doesn't stack");
-      return false;
-    }
     var paid = payCraftCost(recipe.costs);
-    addItem(id, 1);
+    var gearDrop = addItemOrDrop(id, 1);
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 8);
     tone(520, 760, 0.12, "sine", 0.06);
     tone(880, 1174, 0.14, "sine", 0.05, 0.12);
     toast(itemDef(id).name + " crafted (" + gearCostLabel(recipe.costs) +
-      ") — open your bag to equip it" + storagePaidNote(paid));
+      ") — open your bag to equip it" + storagePaidNote(paid) +
+      (gearDrop.note ? " · Bag full — " + gearDrop.note : ""));
     updateHUD(); saveGame();
     return true;
   }
@@ -5743,18 +5871,15 @@
           ? " — unequip it first" : ""));
       return false;
     }
-    if (!canAddItem(y.id, y.qty, [{ id: id, qty: 1 }])) {
-      bagFullToast("make room for the " + itemDef(y.id).name.toLowerCase());
-      return false;
-    }
     INV.slots[index] = null;
-    addItem(y.id, y.qty);
+    var yieldDrop = addItemOrDrop(y.id, y.qty);
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 6);
     tone(320, 180, 0.12, "square", 0.07);
     tone(620, 880, 0.1, "sine", 0.05, 0.1);
     toast(itemDef(id).name + " dismantled — +" + y.qty + " " +
-      itemDef(y.id).name.toLowerCase() + " (have " + countItem(y.id) + ")");
+      itemDef(y.id).name.toLowerCase() + " (have " + countItem(y.id) + ")" +
+      (yieldDrop.note ? " · Bag full — " + yieldDrop.note : ""));
     updateHUD(); saveGame();
     return true;
   }
@@ -6025,6 +6150,10 @@
   }
   function removeVehicle(car) {
     if (drivingCar === car) return false;
+    if (car.npcDriver) return false;
+    if (NPCS.some(function (n) {
+          return n.rideCar === car || n.car === car;
+        })) return false;
     if (lockpickAttempt && lockpickAttempt.car === car)
       cancelLockpickAttempt(null);
     if (repairAttempt && repairAttempt.car === car)
@@ -6057,11 +6186,6 @@
     }
     var level = skillLevel(G.mechanicXP);
     var y = dismantleYield(car, level);
-    if (!canAddItem("metal", y.metal) ||
-        (y.springs > 0 && !canAddItem("springs", y.springs))) {
-      bagFullToast("no room for the metal — store gear in a storage box first");
-      return false;
-    }
     ensureVehicleState(car);
     var trunkGear = car.trunkItems.filter(function (s) { return !!s; })
       .map(function (s) { return makeItem(s.id, s.qty, s); });
@@ -6080,8 +6204,9 @@
         coopSend({ t: "box", act: "place", x: cx, z: cz, angle: 0,
                    kind: "salvage", items: serializeSlots(boxItems) });
     }
-    addItem("metal", y.metal);
-    if (y.springs > 0) addItem("springs", y.springs);
+    var metalDrop = addItemOrDrop("metal", y.metal);
+    var springDrop = y.springs > 0
+      ? addItemOrDrop("springs", y.springs) : { note: "" };
     tool.dur -= 1;
     var broke = tool.dur <= 0;
     if (broke) {
@@ -6101,7 +6226,9 @@
              : " · tool set " + tool.dur + "/3 left") +
       (trunkGear.length
         ? " · trunk gear in a salvage crate where it stood — grab it within 2 minutes, the crate can't be picked up and despawns with anything left inside"
-        : ""));
+        : "") +
+      (metalDrop.note ? " · Bag full — " + metalDrop.note : "") +
+      (springDrop.note ? " · " + springDrop.note : ""));
     updateHUD();
     saveGame();
     return true;
@@ -6233,7 +6360,7 @@
   }
 
   /* ---------- inventory panel UI ---------- */
-  var invUI = { open: false, mode: "bag", box: null, car: null, sel: null, sig: "" };
+  var invUI = { open: false, mode: "bag", box: null, car: null, npc: null, sel: null, sig: "" };
   var invPanelEl = document.getElementById("invPanel");
   var invTitleEl = document.getElementById("invTitle");
   var invSubEl = document.getElementById("invSub");
@@ -6317,8 +6444,11 @@
       : boxMode && invUI.box.kind === "salvage"
         ? "Salvage crate — despawns in " +
           fmtCountdown(crateSecondsLeft(invUI.box) || 0)
-        : boxMode && invUI.box.kind === "overflow"
-          ? "Recovered gear crate"
+        : boxMode && invUI.box.kind === "drop"
+          ? "Dropped gear box — despawns in " +
+            fmtCountdown(crateSecondsLeft(invUI.box) || 0)
+          : boxMode && invUI.box.kind === "overflow"
+            ? "Recovered gear crate"
           : boxMode
             ? "Wooden storage box"
             : "Bag — Day " + G.day;
@@ -6340,6 +6470,12 @@
     invFooterEl.innerHTML = "";
     invInfoEl.textContent = "";
 
+    if (invUI.mode === "npc" && invUI.npc) {
+      renderNPCInvPanel(invUI.npc);
+      invPanelEl.hidden = false;
+      guardMenuTap();
+      return;
+    }
     if (invUI.mode === "perks") {
       var branches = ["Fighter", "Builder", "Survivor", "Scavenger"];
       branches.forEach(function (branch) {
@@ -6439,6 +6575,7 @@
       boxLabel.textContent = (trunkMode
           ? vehicleStorageLabel(invUI.car) + " "
           : invUI.box.kind === "salvage" ? "Salvage "
+          : invUI.box.kind === "drop" ? "Dropped gear "
           : invUI.box.kind === "overflow" ? "Recovered gear "
           : "Storage ") +
         boxUsed(invUI.box) + "/" + storageCapacity(invUI.box) +
@@ -6457,7 +6594,9 @@
         ? "Gear rides with the vehicle. Store your two-handed weapon here to swap it."
         : invUI.box.kind === "salvage"
           ? "Trunk gear from a dismantled vehicle. Take it to your bag, or move it to nearby crafted storage or a trunk — the crate can't be picked up or stored in, and anything left inside vanishes when the timer runs out."
-          : invUI.box.kind === "overflow"
+          : invUI.box.kind === "drop"
+            ? "Gear you had no room for, dropped at your feet. Take it to your bag, or move it to nearby crafted storage or a trunk — the box can't be picked up or stored in, and anything left inside vanishes when the timer runs out."
+            : invUI.box.kind === "overflow"
             ? "Your gear that didn't fit the bag. Take it out — the crate can't be picked up or stored in, and it clears away once emptied."
             : "Store your two-handed weapon here to swap it.";
       if (isTakeOnlyCrate(invUI.box)) {
@@ -6568,7 +6707,17 @@
   function openInvPanel(mode, boxObj) {
     ensureAudio();
     if (G.dead) return false;
-    var car = null;
+    var car = null, npc = null;
+    if (mode === "npc") {
+      npc = boxObj;
+      if (!npc) return false;
+      if (npcFriendLevel(npc, npcPlatePid()) < 5) {
+        toast(npc.name + "'s gear unlocks at Friendship Lv5 " +
+          npcHearts(npc, npcPlatePid()));
+        return false;
+      }
+      boxObj = null;
+    }
     if (mode === "trunk") {
       car = boxObj;
       if (!car) return false;
@@ -6594,6 +6743,7 @@
     invUI.mode = mode || "bag";
     invUI.box = boxObj || null;
     invUI.car = car;
+    invUI.npc = npc;
     invUI.sel = null;
     invUI.sig = "";
     tone(520, 660, 0.07, "sine", 0.04);
@@ -6618,12 +6768,15 @@
     if (COOP && COOP.mode === "guest" && invUI.mode === "box" &&
         invUI.box && storageBoxes.indexOf(invUI.box) >= 0)
       coopSendBoxItems(invUI.box);
+    if (COOP && COOP.mode === "guest" && invUI.mode === "npc" && invUI.npc)
+      npcGearSync(invUI.npc);
     if (invUI.open) guardMenuTap();
     if (invUI.car && invUI.car.trunkPivot && drivingCar !== invUI.car)
       invUI.car.trunkPivot.rotation.z = 0;
     invUI.open = false;
     invUI.box = null;
     invUI.car = null;
+    invUI.npc = null;
     invUI.sel = null;
     if (invPanelEl) invPanelEl.hidden = true;
   }
@@ -6868,7 +7021,7 @@
     try {
       syncCounts();
       var data = {
-        v: 13, day: G.day, mechanicXP: G.mechanicXP,
+        v: 14, day: G.day, mechanicXP: G.mechanicXP,
         hunterXP: G.hunterXP || 0,
         quest: { stage: QUEST.stage, kills: QUEST.kills, met: !!QUEST.met },
         snares: SNARES.map(function (sn) {
@@ -6887,6 +7040,36 @@
                      return Math.round(t);
                    }),
                    ready: r.ready || 0 };
+        }),
+        /* Phase 14 survivors: position, vitals, friendship per
+           player, full inventory + gear — a follower who returns
+           to roaming keeps everything. Only the local player's
+           follower claim persists; a guest's follower reverts to
+           roaming on load (their friendship is kept). */
+        follower: FOLLOWER,
+        dogMode: DOG.mode || "follow",
+        npcs: (typeof NPCS !== "undefined" ? NPCS : []).map(function (n) {
+          return {
+            id: n.id,
+            x: Math.round(n.x * 10) / 10, z: Math.round(n.z * 10) / 10,
+            angle: Math.round(n.angle * 100) / 100,
+            hp: Math.round(n.hp), hunger: Math.round(n.hunger),
+            downed: n.state === "downed",
+            downedT: Math.round(n.downedT || 0),
+            friendship: n.friendship, met: n.met,
+            followerOf: n.followerOf === "local" ? "local" : null,
+            wait: !!n.wait,
+            slots: serializeSlots(n.slots),
+            bag: n.bag, armor: n.armor, accessory: n.accessory,
+            quiverArrows: n.quiverArrows || 0,
+            accessoryDur: n.accessoryDur || 0,
+            food: n.food, rawFood: n.rawFood, cookedFood: n.cookedFood,
+            bandages: n.bandages,
+            hasPistol: !!n.hasPistol, mag: n.mag || 0,
+            hasShotgun: !!n.hasShotgun, shellMag: n.shellMag || 0,
+            hasBow: !!n.hasBow,
+            meleeXP: n.meleeXP || 0, shootXP: n.shootXP || 0
+          };
         }),
         seenSpecials: G.seenSpecials,
         perks: G.perks, bleeding: !!G.bleeding, ambVol: G.ambVol,
@@ -6907,9 +7090,9 @@
                     angle: Math.round(b.angle * 100) / 100,
                     items: serializeSlots(b.items) };
           if (b.kind && b.kind !== "crafted") o.kind = b.kind;
-          /* salvage expiry is wall-clock: closing the tab doesn't
-             pause the 2 minutes */
-          if (b.kind === "salvage" && b.despawnAt)
+          /* crate expiry is wall-clock: closing the tab doesn't
+             pause the despawn timer */
+          if ((b.kind === "salvage" || b.kind === "drop") && b.despawnAt)
             o.expiresAt = Date.now() + Math.max(0, b.despawnAt - performance.now());
           return o;
         }),
@@ -7054,6 +7237,7 @@
     }
     return made;
   }
+  var AMBIENCE_LEVELS = [0, 0.5, 1, 1.6]; /* loadGame reads this */
   (function loadGame() {
     try {
       var raw = window.localStorage.getItem(SAVE_KEY);
@@ -7112,6 +7296,13 @@
       }
       if (Array.isArray(d.snares)) savedSnares = d.snares;
       if (Array.isArray(d.racks)) savedRacks = d.racks;
+      /* Phase 14 survivors; older saves simply meet them fresh */
+      if (Array.isArray(d.npcs)) savedNPCs = d.npcs;
+      if (d.follower === "dog" || d.follower === null ||
+          typeof d.follower === "string")
+        FOLLOWER = d.follower;
+      if (["follow", "camp", "hidden"].indexOf(d.dogMode) >= 0)
+        DOG.mode = d.dogMode;
       if (Array.isArray(d.trees)) {
         d.trees.slice(0, 400).forEach(function (sv) {
           if (!sv) return;
@@ -7194,10 +7385,10 @@
           if (!isFinite(x) || !isFinite(z) ||
               x < BOUNDS.minX || x > BOUNDS.maxX ||
               z < BOUNDS.minZ || z > BOUNDS.maxZ) return;
-          var kind = b.kind === "salvage" || b.kind === "overflow"
-            ? b.kind : "crafted";
+          var kind = b.kind === "salvage" || b.kind === "overflow" ||
+            b.kind === "drop" ? b.kind : "crafted";
           var despawnInMs = 0;
-          if (kind === "salvage") {
+          if (kind === "salvage" || kind === "drop") {
             despawnInMs = Number(b.expiresAt) - Date.now();
             if (!isFinite(despawnInMs) || despawnInMs <= 0)
               return; /* despawned while away — contents gone with it */
@@ -7273,6 +7464,17 @@
           "padded armor are workbench crafts (cloth from dismantling, leather " +
           "from dried rabbit hides). Mara has moved into the farmhouse and " +
           "tends the farm stand — she has work for you, and Biscuit adores her.";
+      }
+      if ((Number(d.v) || 0) === 13 && !migrationToast) {
+        migrationToast = "Phase 14: roaming survivors — June, Silas and Rosa " +
+          "walk the streets, defend themselves, and never loot. Feed them " +
+          "when they ask (random material in return), revive them with 2 " +
+          "bandages if they go down, and friendship grows: Lv3 recruit one " +
+          "as your follower (Biscuit waits by your campfire — talk to him " +
+          "to switch back), Lv5 manage their gear. They even drive " +
+          "unlocked cars to Maple Gas to refuel. Overflow loot now drops " +
+          "in a gear box at your feet instead of staying behind — grab " +
+          "it before it despawns.";
       }
       if ((Number(d.v) || 0) === 12 && !migrationToast) {
         migrationToast = "Gear economy update: tactical bag, quiver and padded " +
@@ -7485,13 +7687,44 @@
       else if (invUI.mode === "box" && invUI.box &&
           (drivingCar || Math.hypot(invUI.box.x - P.x, invUI.box.z - P.z) > 4.2))
         closeInvPanel();
+      else if (invUI.mode === "npc" && invUI.npc &&
+          (drivingCar || G.dead || invUI.npc.state === "downed" ||
+           invUI.npc.car || invUI.npc.rideCar ||
+           Math.hypot(invUI.npc.x - P.x, invUI.npc.z - P.z) > 5))
+        closeInvPanel();
       else renderInvPanel(false);
     }
     setDisplay(dogLine, "block");
-    setText(dogLine, "Biscuit Lv" + dogLevel() + " · " + DOG.xp + "xp" +
+    var companionLine = null;
+    if (COOP && COOP.mode === "guest") {
+      var myFollower = NPCS.filter(function (n) {
+        return n.followerOf === COOP.myId;
+      })[0];
+      if (myFollower) companionLine = myFollower.name + " " +
+        npcHearts(myFollower, COOP.myId) + " · HP " +
+        Math.round(myFollower.hp) + " · Hunger " +
+        Math.round(myFollower.hunger) +
+        (myFollower.state === "downed" ? " · DOWN — revive!"
+         : myFollower.hunger < 35 ? " · hungry — talk + give food" : "");
+    } else if (FOLLOWER && FOLLOWER !== "dog") {
+      var fol = npcById(FOLLOWER);
+      if (fol) companionLine = fol.name + " " +
+        npcHearts(fol, "local") + " · HP " + Math.round(fol.hp) +
+        " · Hunger " + Math.round(fol.hunger) +
+        (fol.state === "downed" ? " · DOWN — revive with bandages!"
+         : fol.hunger < 35 ? " · hungry — talk + give food"
+         : fol.wait ? " · waiting" : " · following") +
+        " · Biscuit " + (DOG.mode === "camp" ? "at camp" : "waiting for a campfire");
+    } else if (FOLLOWER === null) {
+      companionLine = "No companion · Biscuit " +
+        (DOG.mode === "camp" ? "waits by the campfire — talk to him"
+         : "appears by your next campfire");
+    }
+    setText(dogLine, companionLine ||
+      ("Biscuit Lv" + dogLevel() + " · " + DOG.xp + "xp" +
       (DOG.barkT > 0 ? " · zombie close!"
         : DOG.hunger < 35 ? " · hungry — G / FEED him"
-        : DOG.met && DOG.petCd <= 0 ? " · PET ready (+10xp)" : ""));
+        : DOG.met && DOG.petCd <= 0 ? " · PET ready (+10xp)" : "")));
   }
 
   /* tiny synth SFX, created on first user gesture */
@@ -7514,7 +7747,6 @@
     master: null, filter: null, windGain: null, windFilter: null,
     birdT: 2.5, cricketT: 0.5, owlT: 16, groanT: 12
   };
-  var AMBIENCE_LEVELS = [0, 0.5, 1, 1.6];
   var AMBIENCE_NAMES = ["Off", "Low", "Medium", "High"];
   function ambienceName(vol) {
     var i = AMBIENCE_LEVELS.indexOf(vol);
@@ -8243,16 +8475,18 @@
       : "No workbench — build one in the gear menu (2 logs or 4 planks)");
   }
   /* dismantling returns part of the build cost; if logs are capped
-     it pays out in planks instead, and refuses when both are full */
+     it pays out in planks instead, and Phase 14 overflow drops at
+     your feet rather than refusing the dismantle */
   function salvageLabel() {
     if (canAddItem("logs", 1)) return "+1 log";
     if (canAddItem("planks", 2)) return "+2 planks";
-    return null;
+    return "+1 log (drops at your feet — bag full)";
   }
   function applySalvage() {
     if (canAddItem("logs", 1)) { addItem("logs", 1); return "+1 log"; }
     if (canAddItem("planks", 2)) { addItem("planks", 2); return "+2 planks"; }
-    return null;
+    var d = addItemOrDrop("logs", 1);
+    return "+1 log" + (d.note ? " — " + d.note : "");
   }
   function buildWorkbenchHere() {
     ensureAudio();
@@ -8310,10 +8544,6 @@
     ensureAudio();
     if (G.dead || drivingCar || !workbench.present) return false;
     if (!nearWorkbench()) { toast("Stand by the workbench to dismantle it"); return false; }
-    if (!salvageLabel()) {
-      bagFullToast("make room to salvage — store gear in a storage box");
-      return false;
-    }
     var bx = workbench.x, bz = workbench.z;
     workbench.present = false;
     workbench.group.visible = false;
@@ -8336,11 +8566,9 @@
     if (G.dead || drivingCar) return;
     if (!nearWorkbench()) { noBenchToast(); return; }
     if (craftCount("logs") <= 0) { toast("No logs — chop a tree with Space / AXE"); return; }
-    var made = Math.min(hasPerk("handy") ? 3 : 2, capacityFor("planks",
-      craftBagRemovals([{ id: "logs", qty: 1 }])));
-    if (made <= 0) { bagFullToast("no room for planks — store gear in a storage box"); return; }
+    var made = hasPerk("handy") ? 3 : 2;
     var paidPlanks = payCraftCost([{ id: "logs", qty: 1 }]);
-    addItem("planks", made);
+    var plankDrop = addItemOrDrop("planks", made);
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 5);
     tone(190, 120, 0.09, "square", 0.1);
@@ -8348,7 +8576,8 @@
     tone(520, 760, 0.12, "sine", 0.06, 0.28);
     addXP("wood", 3);
     toast("Sawn: +" + made + " planks (have " + G.planks + ") · Logs " +
-      craftHaveLabel("logs", "left") + storagePaidNote(paidPlanks));
+      craftHaveLabel("logs", "left") + storagePaidNote(paidPlanks) +
+      (plankDrop.note ? " · Bag full — " + plankDrop.note : ""));
     updateHUD();
   }
 
@@ -8394,15 +8623,9 @@
     if (G.dead || drivingCar) return;
     if (!nearWorkbench()) { noBenchToast(); return; }
     if (craftCount("logs") <= 0) { toast("Arrows need 1 log — chop a tree with Space / AXE"); return; }
-    var made = Math.min(hasPerk("handy") ? 4 : 3, capacityFor("arrows",
-      craftBagRemovals([{ id: "logs", qty: 1 }])));
-    if (made <= 0) {
-      if (hasQuiver()) toast("Quiver full (" + QUIVER_CAP + "/" + QUIVER_CAP + ")");
-      else bagFullToast("no room for arrows — a quiver would carry " + QUIVER_CAP + " slot-free");
-      return;
-    }
+    var made = hasPerk("handy") ? 4 : 3;
     var paidArrows = payCraftCost([{ id: "logs", qty: 1 }]);
-    addItem("arrows", made);
+    var arrowDrop = addItemOrDrop("arrows", made);
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 5);
     tone(700, 980, 0.1, "sine", 0.06);
@@ -8410,7 +8633,7 @@
     addXP("wood", 4);
     toast("Arrows +" + made + " (have " + G.arrows +
       (hasQuiver() ? "/" + QUIVER_CAP + " in quiver" : "") + ")" +
-      (made < (hasPerk("handy") ? 4 : 3) ? " — no more room" : "") +
+      (arrowDrop.note ? " · Bag full — " + arrowDrop.note : "") +
       (G.hasBow ? " · hold Space / DRAW, release to loose" : " · craft the bow too (BENCH menu)") +
       storagePaidNote(paidArrows));
     updateHUD();
@@ -8573,18 +8796,16 @@
       t.collider.r = 0;
       var bonus = Math.random() < woodBonusLogChance() ? 1 : 0;
       var yieldLogs = (wasYoung ? 1 : 2) + bonus;
-      var gained = Math.min(yieldLogs, capacityFor("logs"));
-      if (gained > 0) addItem("logs", gained);
+      var logDrop = addItemOrDrop("logs", yieldLogs);
+      var gained = logDrop.added;
       addXP("wood", wasYoung ? 8 : 15);
       tone(90, 38, 0.55, "sawtooth", 0.1, 0.55);
-      toast(gained > 0
-        ? (wasYoung ? "Young tree felled" : "Tree felled") + " · +" +
-          gained + " log" + (gained > 1 ? "s" : "") + " (have " +
-          G.logs + ")" +
-          (bonus && gained > yieldLogs - bonus ? " · bonus log!" : "") +
-          (gained < yieldLogs ? " — bag full, rest left in the woods" : "") +
-          " · stump will sprout again over the next days"
-        : "Tree felled — bag full, logs left in the woods (store gear in a box)");
+      toast((wasYoung ? "Young tree felled" : "Tree felled") + " · +" +
+        yieldLogs + " log" + (yieldLogs > 1 ? "s" : "") + " (have " +
+        G.logs + ")" +
+        (bonus ? " · bonus log!" : "") +
+        (logDrop.note ? " · Bag full — " + logDrop.note : "") +
+        " · stump will sprout again over the next days");
     } else {
       toast("Chopping… " + (t.state === "young" ? "young " : "") +
         "tree HP " + Math.ceil(t.hp) + "/" + t.maxHp);
@@ -8696,14 +8917,14 @@
       bb.layers--;
       bb.layerGroups[bb.layers].visible = false;
       bb.hp = bb.maxHp;
-      var pried = addItem("planks", 1);
+      var pried = addItemOrDrop("planks", 1);
       spawnChips(bb.x, bb.y, bb.z + 0.35, 7);
       tone(210, 70, 0.28, "square", 0.11);
       toast((bb.layers > 0
         ? "Pried a plank off the front door (" + bb.layers + "/" +
           barricadeMaxLayers() + " left)"
         : "Front door unbarricaded") +
-        (pried ? " · +1 plank" : " · bag full, plank scrapped"));
+        (pried.added ? " · +1 plank" : " · bag full — " + pried.note));
       if (COOP && COOP.mode === "guest")
         coopSend({ t: "board", b: barricades.indexOf(bb), layers: bb.layers });
       updateHUD();
@@ -9385,50 +9606,34 @@
       toast(c.car.name + " is locked — lockpick it from the steering-wheel menu");
       return;
     }
-    /* leftovers from an earlier visit: food over the 10 cap, or
-       slot items (ammo/shells) that didn't fit the bag. They stay
-       in the container — never deleted — until you make room. */
+    /* leftovers from an earlier visit (pre-Phase-14 saves): take
+       what fits; Phase 14 overflow drops in a gear box at your
+       feet instead of staying behind */
     if (c.leftoverFood || (c.leftoverItems && c.leftoverItems.length)) {
-      var took = 0, notes = [];
+      var took = 0, dropNotes = [];
       if (c.leftoverFood) {
-        var room = FOOD_CAP - foodTotal();
         ["food", "rawFood", "cookedFood"].forEach(function (k) {
-          var take = Math.min(Math.max(0, room), c.leftoverFood[k] || 0);
-          G[k] += take; c.leftoverFood[k] -= take; room -= take; took += take;
-        });
-        var leftFood = c.leftoverFood.food + c.leftoverFood.rawFood +
-          c.leftoverFood.cookedFood;
-        if (leftFood <= 0) c.leftoverFood = null;
-        else notes.push("food ×" + leftFood + " (pack " + FOOD_CAP + "/" + FOOD_CAP + ")");
-      }
-      if (c.leftoverItems && c.leftoverItems.length) {
-        var still = [];
-        c.leftoverItems.forEach(function (it) {
-          var added = addItem(it.id, it.qty, it);
-          took += added;
-          if (added < it.qty) {
-            var stillItem = { id: it.id, qty: it.qty - added };
-            if (it.fuel != null) stillItem.fuel = it.fuel;
-            still.push(stillItem);
-            notes.push(itemDef(it.id).name.toLowerCase() + " ×" + (it.qty - added));
+          var n = c.leftoverFood[k] || 0;
+          if (n > 0) {
+            var gn = gainFoodOrDrop(k, n);
+            took += gn.added;
+            if (gn.note) dropNotes.push(gn.note);
           }
         });
-        c.leftoverItems = still.length ? still : null;
+        c.leftoverFood = null;
       }
-      if (!c.leftoverFood && !c.leftoverItems) {
-        c.searched = true;
-        c.marker.visible = false;
-        toast(c.name + ": took the rest ×" + took);
-      } else if (took > 0) {
-        toast(c.name + ": took ×" + took + " — still here: " + notes.join(", ") +
-          ". Make room and come back.");
-      } else {
-        toast(c.name + ": no room — " + notes.join(", ") +
-          " still here. Eat something or store gear in a box, then come back.");
-        tone(240, 190, 0.1, "square", 0.05);
-        updateHUD();
-        return;
+      if (c.leftoverItems && c.leftoverItems.length) {
+        c.leftoverItems.forEach(function (it) {
+          var gn2 = addItemOrDrop(it.id, it.qty, it);
+          took += gn2.added;
+          if (gn2.note) dropNotes.push(gn2.note);
+        });
+        c.leftoverItems = null;
       }
+      c.searched = true;
+      c.marker.visible = false;
+      toast(c.name + ": took the rest ×" + took +
+        (dropNotes.length ? " · " + dropNotes.join(" · ") : ""));
       tone(620, 620, 0.09, "sine", 0.07);
       tone(880, 880, 0.12, "sine", 0.07, 0.1);
       if (COOP && COOP.mode === "guest" && c.searched)
@@ -9460,30 +9665,31 @@
       updateHUD();
       return;
     }
-    var hasLeftover = false;
+    /* Phase 14: anything with no room — food over the cap, slot
+       items over a full bag — auto-drops in a gear box at your
+       feet (despawns in a few minutes) instead of staying in the
+       container. The container is done either way. */
+    var dropList = pendingLootLeftover.slice();
     var excess = foodTotal() - FOOD_CAP;
     if (excess > 0) {
-      var leftover = { food: 0, rawFood: 0, cookedFood: 0 };
       ["food", "rawFood", "cookedFood"].forEach(function (k) {
         if (excess <= 0) return;
         var gained = Math.max(0, G[k] - before[k]);
         var cut = Math.min(excess, gained);
-        G[k] -= cut; leftover[k] = cut; excess -= cut;
+        if (cut > 0) { G[k] -= cut; dropList.push({ id: k, qty: cut }); }
+        excess -= cut;
       });
-      c.leftoverFood = leftover;
-      hasLeftover = true;
-      msg += " · Food pack full (" + FOOD_CAP + "/" + FOOD_CAP +
-        ") — the rest stays here, eat & come back";
-    }
-    if (pendingLootLeftover.length) {
-      c.leftoverItems = pendingLootLeftover;
-      hasLeftover = true;
-      msg += " · Bag full — the rest stays here, store gear & come back";
     }
     pendingLootLeftover = [];
-    if (!hasLeftover) {
-      c.searched = true;
-      c.marker.visible = false;
+    c.searched = true;
+    c.marker.visible = false;
+    if (dropList.length) {
+      /* container text may claim the rest "stays here" — it doesn't
+         anymore; strip that clause, the drop note replaces it */
+      msg = msg.replace(/\s*[·—-]\s*[Bb]ag full[^·]*/g, "")
+               .replace(/\s*—\s*the rest stays[^·]*/g, "")
+               .replace(/\s*·\s*$/, "");
+      msg += " · " + dropOverflow(dropList);
     }
     toast(c.name + ": " + msg);
     tone(620, 620, 0.09, "sine", 0.07);
@@ -9701,7 +9907,12 @@
           STORAGE_SLOTS + ") · despawns in " +
           fmtCountdown(crateSecondsLeft(boxNear) || 0) +
           " — take the gear, crate can't be picked up"
-        : boxNear.kind === "overflow"
+        : boxNear.kind === "drop"
+          ? "<b>E / CRATE</b> — Dropped gear box (" + boxUsed(boxNear) + "/" +
+            STORAGE_SLOTS + ") · despawns in " +
+            fmtCountdown(crateSecondsLeft(boxNear) || 0) +
+            " — gear you had no room for, take it before it's gone"
+          : boxNear.kind === "overflow"
           ? "<b>E / CRATE</b> — Recovered gear crate (" + boxUsed(boxNear) +
             "/" + STORAGE_SLOTS + ") · take your gear, stays until emptied"
           : "<b>E / BOX</b> — Wooden storage box (" + boxUsed(boxNear) + "/" +
@@ -9714,11 +9925,16 @@
       options.push({
         kind: "drive", car: carNear,
         dist: Math.hypot(carNear.x - P.x, carNear.z - P.z) * 0.92,
-        btn: !carLock.access ? "LOCKED"
+        btn: carNear.npcDriver ? "RIDE ALONG"
+          : !carLock.access ? "LOCKED"
           : (COOP && COOP.mode && coopCarDriver(carNear) &&
              coopCarDriver(carNear) !== COOP.myId) ? "RIDE ALONG"
           : carNear.kind === "scooter" ? "RIDE" : "DRIVE",
-        cue: !carLock.access
+        cue: carNear.npcDriver
+          ? "<b>E / RIDE ALONG</b> — " + carNear.npcDriver.name +
+            " is driving the " + carNear.name + " · Fuel " +
+            Math.round(carNear.fuel) + "% · hop in as a passenger"
+          : !carLock.access
           ? "<b>Locked</b> — " + carNear.name + " · Fuel " +
             Math.round(carNear.fuel) + "% · Condition " +
             vehicleCondition(carNear).pct +
@@ -9758,6 +9974,34 @@
          : ""),
       enabled: true
     });
+    /* Phase 14: roaming survivors — revive beats talk beats loot */
+    if (!dialogueOpen) NPCS.forEach(function (npc) {
+      var nd = Math.hypot(npc.x - P.x, npc.z - P.z);
+      if (npc.state === "downed" && nd < 3.2) {
+        options.push({
+          kind: "npcRevive", npc: npc, dist: nd * 0.6,
+          btn: "REVIVE",
+          cue: "<b>E / REVIVE</b> — " + npc.name + " is down! Costs " +
+            NPC_REVIVE_BANDAGES + " bandages (have ×" + G.bandages +
+            ") · self-recovers in " +
+            Math.ceil(Math.max(0, npc.downedT)) + "s",
+          enabled: G.bandages >= NPC_REVIVE_BANDAGES
+        });
+      } else if (nd < 3.4 && !npc.car && !npc.rideCar) {
+        var pid = npcPlatePid();
+        options.push({
+          kind: "npcTalk", npc: npc, dist: nd * 0.85,
+          btn: "TALK",
+          cue: "<b>E / TALK</b> — " + npc.name + " " +
+            npcHearts(npc, pid) + " Lv" + npcFriendLevel(npc, pid) +
+            (npc.wantsFood ? " · hungry — give food for a material"
+             : npc.followerOf === pid ? " · your companion"
+             : npc.followerOf ? " · travelling with someone else"
+             : " · " + npc.def.role),
+          enabled: true
+        });
+      }
+    });
     var snareNear = nearestSnare(2.9);
     if (snareNear) options.push(snareNear.state === "caught" ? {
       kind: "snareCollect", snare: snareNear,
@@ -9782,6 +10026,14 @@
       enabled: true
     });
     var dogDist = Math.hypot(DOG.x - P.x, DOG.z - P.z);
+    if (DOG.mode === "camp" && dogDist < 3.2 && !dialogueOpen &&
+        !(COOP && COOP.mode === "guest")) options.push({
+      kind: "dogTalk", dist: dogDist * 0.85,
+      btn: "TALK",
+      cue: "<b>E / TALK</b> — Biscuit waits by the campfire · " +
+        "switch companion back to him",
+      enabled: true
+    });
     if (dogDist < 2.5 && !zoneOf(P.x, P.z)) {
       /* PET only exists when it will actually grant XP (petCd ready):
          on cooldown there is no button, no cue, no animation to spam.
@@ -9846,6 +10098,9 @@
     else if (it.kind === "pet") petDog();
     else if (it.kind === "feed") feedDog();
     else if (it.kind === "talk") openMaraDialogue();
+    else if (it.kind === "npcTalk") openNPCDialogue(it.npc);
+    else if (it.kind === "npcRevive") reviveNPCAction(it.npc);
+    else if (it.kind === "dogTalk") openDogDialogue();
     else if (it.kind === "snareCollect") collectSnare(it.snare);
     else if (it.kind === "snareReset") resetSnare(it.snare);
     else if (it.kind === "snareRecover") recoverSnare(it.snare);
@@ -10033,6 +10288,14 @@
       /* someone's driving: hop in as a passenger (cars seat 4) */
       return coopEnterPassenger(car);
     }
+    if (car.npcDriver) {
+      /* a survivor is driving: ride along, never steal the wheel */
+      if (COOP && COOP.mode) return coopEnterPassenger(car);
+      toast(car.npcDriver.name + " is driving the " +
+        car.name.toLowerCase() + " — talk to them, or wait for them to park");
+      tone(320, 240, 0.1, "sine", 0.05);
+      return false;
+    }
     if (!vehicleHasAccess(car)) {
       toast(car.name + " is locked — lockpick it from the steering-wheel menu");
       tone(240, 190, 0.1, "square", 0.05);
@@ -10077,15 +10340,19 @@
     engineStart();
     if (scooter) {
       toast(rodeBefore
-        ? car.name + " · Fuel " + Math.round(car.fuel) + "% · Biscuit in the basket"
-        : car.name + " — joystick/WASD ride · BRAKE · H bell · E hop off. Biscuit's in the basket!");
+        ? car.name + " · Fuel " + Math.round(car.fuel) + "%" +
+          (DOG.mode === "follow" ? " · Biscuit in the basket" : "")
+        : car.name + " — joystick/WASD ride · BRAKE · H bell · E hop off." +
+          (DOG.mode === "follow" ? " Biscuit's in the basket!" : ""));
       rodeBefore = true;
       tone(520, 340, 0.1, "square", 0.06);
       tone(340, 240, 0.22, "square", 0.055, 0.12);
     } else if (car.kind === "tractor") {
       toast(droveBefore
-        ? car.name + " · Fuel " + Math.round(car.fuel) + "% · Biscuit on the fender"
-        : car.name + " — slow and torquey · joystick/WASD drive · BRAKE · H horn · E climb down. Biscuit rides the fender!");
+        ? car.name + " · Fuel " + Math.round(car.fuel) + "%" +
+          (DOG.mode === "follow" ? " · Biscuit on the fender" : "")
+        : car.name + " — slow and torquey · joystick/WASD drive · BRAKE · H horn · E climb down." +
+          (DOG.mode === "follow" ? " Biscuit rides the fender!" : ""));
       droveBefore = true;
       tone(96, 60, 0.2, "square", 0.09);
       tone(48, 38, 0.4, "sawtooth", 0.07, 0.18);
@@ -10133,11 +10400,15 @@
     player.visible = true;
     player.scale.set(1, 1, 1);
     syncWeaponVisual();
-    DOG.x = placed.x + 0.9; DOG.z = placed.z + 0.6;
-    resolveOverlap(DOG, 0.3);
+    if (DOG.mode === "follow") {
+      DOG.x = placed.x + 0.9; DOG.z = placed.z + 0.6;
+      resolveOverlap(DOG, 0.3);
+    }
     document.getElementById("joyLabel").textContent = "WALK";
     tone(120, 70, 0.14, "square", 0.07);
-    toast(car.kind === "scooter"
+    toast(DOG.mode !== "follow"
+      ? "Out of the " + car.name.toLowerCase() + "."
+      : car.kind === "scooter"
       ? "Off the " + car.name.toLowerCase() + ". Biscuit hops out of the basket."
       : car.kind === "tractor"
       ? "Down from the tractor. Biscuit hops off the fender."
@@ -11032,10 +11303,40 @@
     DOG.atkCd = Math.max(0, DOG.atkCd - dt);
     DOG.whineCd = Math.max(0, DOG.whineCd - dt);
 
+    /* Phase 14 one-follower rule: while a human companion follows,
+       Biscuit waits by a placed campfire — or stays hidden until
+       one exists, then appears and sits nearby. */
+    if (DOG.mode === "hidden") {
+      if (campfires.length) {
+        var homeFire = campfires.filter(function (f) { return f.lit; })[0] ||
+          campfires[0];
+        DOG.mode = "camp";
+        DOG.x = homeFire.x + 1.55; DOG.z = homeFire.z + 0.6;
+        resolveOverlap(DOG, 0.3);
+        DOG.group.visible = true;
+        DOG.wag = 2.4;
+        toast("Biscuit trots in and sits by the campfire — " +
+          "talk to him to switch companion back");
+        tone(660, 880, 0.14, "sine", 0.07);
+        saveGameSoon();
+      } else {
+        DOG.group.visible = false;
+        barkSprite.visible = false;
+        return;
+      }
+    } else if (DOG.mode === "camp" && !campfires.length) {
+      DOG.mode = "hidden";
+      DOG.group.visible = false;
+      barkSprite.visible = false;
+      saveGameSoon();
+      return;
+    }
+
     /* hunger: internal only, no bar. He whines when hungry. */
     if (!G.dead) {
       DOG.hunger = Math.max(0, DOG.hunger - dt * (0.2 + (P.speedNow > 5.5 ? 0.08 : 0)));
-      if (DOG.hunger < 35 && DOG.whineCd <= 0 && !drivingCar) {
+      if (DOG.hunger < 35 && DOG.whineCd <= 0 && !drivingCar &&
+          DOG.mode === "follow") {
         DOG.whineCd = 14;
         tone(880, 620, 0.28, "sine", 0.05);
         tone(760, 540, 0.32, "sine", 0.045, 0.34);
@@ -11058,7 +11359,7 @@
         dogBite(lt);
       }
     } else if (dogLevel() >= 3 && DOG.atkCd <= 0 && !drivingCar && !G.dead &&
-               !zoneOf(P.x, P.z)) {
+               DOG.mode === "follow" && !zoneOf(P.x, P.z)) {
       var prey = null, preyD = dogBiteRange();
       zombies.forEach(function (z) {
         if (!z.alive) return;
@@ -11083,8 +11384,8 @@
       var d = Math.hypot(z.x - P.x, z.z - P.z);
       if (d < nearestD) { nearestD = d; nearestZ = z; }
     });
-    DOG.barkTarget = nearestZ;
-    if (nearestZ && DOG.barkCd <= 0 && !G.dead) {
+    DOG.barkTarget = DOG.mode === "follow" ? nearestZ : null;
+    if (nearestZ && DOG.barkCd <= 0 && !G.dead && DOG.mode === "follow") {
       DOG.barkCd = 2.9;
       DOG.barkT = 1.0;
       tone(520, 240, 0.11, "square", 0.075);
@@ -11092,7 +11393,8 @@
     }
 
     var speedNow = 0, targetSit = 0;
-    if (drivingCar && drivingCar.kind === "scooter") {
+    if (drivingCar && drivingCar.kind === "scooter" &&
+        DOG.mode === "follow") {
       /* Biscuit rides in the front basket, head up over the rim,
          ears flopping, leaning with the scooter into corners */
       var basketSeat = carLocal(drivingCar, 1.23, 0);
@@ -11107,7 +11409,8 @@
         ear.rotation.x = -wind * 1.05 +
           Math.sin(elapsed * 15 + i * 2.4) * 0.16 * wind;
       });
-    } else if (drivingCar && drivingCar.kind === "tractor") {
+    } else if (drivingCar && drivingCar.kind === "tractor" &&
+               DOG.mode === "follow") {
       /* rides the flat rear fender beside the cab, on his cushion,
          ears in the wind, leaning with the turns */
       var fenderSeat = carLocal(drivingCar, -1.05, 0.88);
@@ -11123,7 +11426,7 @@
         ear.rotation.x = -fWind * 0.95 +
           Math.sin(elapsed * 14 + i * 2.4) * 0.14 * fWind;
       });
-    } else if (drivingCar) {
+    } else if (drivingCar && DOG.mode === "follow") {
       /* rides shotgun beside the driver, head up, ears in the wind */
       var shotgunTaken = COOP && COOP.mode &&
         (COOP.passengers[cars.indexOf(drivingCar)] || []).length > 0;
@@ -11146,12 +11449,25 @@
       parts.ears.forEach(function (ear) { ear.rotation.x *= 0.85; });
       var pZone = zoneOf(P.x, P.z);
       var tx, tz;
-      var fireSeat = (!pZone && typeof nearestCampfire === "function")
+      if (DOG.mode === "camp") {
+        /* sits by the campfire, watching the street */
+        var campFire = campfires.filter(function (f) { return f.lit; })[0] ||
+          campfires[0];
+        tx = campFire.x + 1.55; tz = campFire.z + 0.6;
+        DOG.byFire = true;
+        DOG.fireX = campFire.x; DOG.fireZ = campFire.z;
+        pZone = null;
+      }
+      var fireSeat = (DOG.mode !== "camp" && !pZone &&
+          typeof nearestCampfire === "function")
         ? nearestCampfire(7, true) : null;
-      DOG.byFire = !!(fireSeat && P.speedNow < 1.4 &&
+      if (DOG.mode !== "camp") DOG.byFire = !!(fireSeat &&
+        P.speedNow < 1.4 &&
         Math.hypot(fireSeat.x - P.x, fireSeat.z - P.z) < 5.2 &&
         DOG.lungeT <= 0);
-      if (DOG.byFire) {
+      if (DOG.mode === "camp") {
+        /* tx/tz already point at the campfire seat */
+      } else if (DOG.byFire) {
         /* sits by the fire, between you and the warmth */
         var fdx = P.x - fireSeat.x, fdz = P.z - fireSeat.z;
         var fd = Math.max(0.001, Math.hypot(fdx, fdz));
@@ -11350,10 +11666,11 @@
       });
     }
     /* storage boxes (brown) · salvage crates (orange) ·
-       recovered-gear crates (blue) */
+       recovered-gear crates (blue) · dropped gear boxes (gold) */
     if (typeof storageBoxes !== "undefined" && storageBoxes) {
       storageBoxes.forEach(function (b) {
         g.fillStyle = b.kind === "salvage" ? "#e87a2e"
+          : b.kind === "drop" ? "#f2b544"
           : b.kind === "overflow" ? "#7fb2d9" : "#a97c50";
         g.strokeStyle = "rgba(24,30,38,.75)"; g.lineWidth = 1.2;
         g.fillRect(mmX(b.x) - 4, mmY(b.z) - 4, 8, 8);
@@ -11455,10 +11772,43 @@
       g.textAlign = "center";
       g.fillText("M", mmX(MARA.x), mmY(MARA.z) + 2.8);
     }
-    /* Biscuit */
+    /* roaming survivors: accent dot + initial; downed pulses red,
+       your follower gets a white ring, hungry gets a gold badge */
+    NPCS.forEach(function (npc) {
+      var nx = mmX(npc.x), ny = mmY(npc.z);
+      if (npc.state === "downed") {
+        g.strokeStyle = "#e4572e"; g.lineWidth = 2;
+        g.beginPath();
+        g.arc(nx, ny, 7.5 + Math.sin(elapsed * 6) * 1.8, 0, Math.PI * 2);
+        g.stroke();
+      }
+      g.fillStyle = npc.def.accent;
+      g.strokeStyle = npc.followerOf &&
+          npc.followerOf === npcPlatePid() ? "#ffffff" : "#1c2733";
+      g.lineWidth = npc.followerOf &&
+          npc.followerOf === npcPlatePid() ? 2.2 : 1.4;
+      g.beginPath(); g.arc(nx, ny, 5, 0, Math.PI * 2);
+      g.fill(); g.stroke();
+      g.fillStyle = "#1c2733";
+      g.font = "800 8px 'Avenir Next',sans-serif";
+      g.textAlign = "center";
+      g.fillText(npc.name.charAt(0), nx, ny + 2.8);
+      if (npc.wantsFood && npc.state !== "downed") {
+        g.fillStyle = "#ffd166";
+        g.beginPath(); g.arc(nx + 5.5, ny - 5.5, 3, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = "#1c2733";
+        g.font = "900 6px 'Avenir Next',sans-serif";
+        g.fillText("!", nx + 5.5, ny - 3.4);
+      }
+    });
+    /* Biscuit (hidden while a human companion follows and no
+       campfire exists yet) */
+    if (DOG.mode !== "hidden") {
     g.fillStyle = "#d9a05e";
     g.beginPath(); g.arc(mmX(DOG.x), mmY(DOG.z), 3.8, 0, Math.PI * 2); g.fill();
     g.strokeStyle = "#fff7ea"; g.lineWidth = 1.4; g.stroke();
+    }
     /* player arrow */
     var px = mmX(P.x), py = mmY(P.z);
     var fx = Math.sin(P.angle), fy = Math.cos(P.angle);
@@ -12495,30 +12845,23 @@
   function grantSnareCatch(meat, hide, broke) {
     meat = Math.max(1, Math.min(2, Math.floor(meat) || 1));
     hide = Math.max(1, Math.min(2, Math.floor(hide) || 1));
-    G.rawFood += meat;
-    addItem("hide", hide);
+    var meatGain = gainFoodOrDrop("rawFood", meat);
+    var hideGain = addItemOrDrop("hide", hide);
     addXP("hunter", 30);
     toast("Rabbit! Raw meat ×" + meat + " · Hide ×" + hide +
       " · +30 Hunter XP (Lv" + hunterLevel() + "). " +
       (broke ? "That was the snare's last catch — it broke."
         : "Snare reset — leave the area again. ") +
-      "Cook the meat at a campfire; dry the hide on a rack for leather.");
+      "Cook the meat at a campfire; dry the hide on a rack for leather." +
+      (meatGain.note ? " Pack full — " + meatGain.note + "." : "") +
+      (hideGain.note ? " Bag full — " + hideGain.note + "." : ""));
     tone(620, 880, 0.12, "sine", 0.07);
     DOG.wag = Math.max(DOG.wag, 2);
     updateHUD(); saveGame();
     return true;
   }
   function snareCollectBlocked(sn) {
-    var meat = sn.meat || 2, hide = sn.hide || 1;
-    if (FOOD_CAP - foodTotal() < meat) {
-      toast("Food pack too full for raw meat ×" + meat + " (" +
-        foodTotal() + "/" + FOOD_CAP + ") — eat something, then collect");
-      return true;
-    }
-    if (!canAddItem("hide", hide)) {
-      bagFullToast("make room for hide ×" + hide + " before collecting");
-      return true;
-    }
+    /* Phase 14: overflow drops at your feet — never blocked */
     return false;
   }
   function collectSnare(sn) {
@@ -12559,15 +12902,15 @@
   function recoverSnare(sn) {
     ensureAudio();
     if (!sn || sn.state === "caught" || G.dead || drivingCar) return false;
-    if (!canAddItem("snareTrap", 1)) { bagFullToast("make room to recover the snare"); return false; }
     if (COOP && COOP.mode === "guest") {
       coopSend({ t: "snare", act: "recover", x: sn.x, z: sn.z });
       return true;   /* ack returns the trap (with its uses) to the bag */
     }
     var uses = sn.uses || 3;
     removeSnare(sn);
-    addItem("snareTrap", 1, { dur: uses });
-    toast("Snare recovered — back in your bag (" + uses + " catches left)");
+    var recDrop = addItemOrDrop("snareTrap", 1, { dur: uses });
+    toast("Snare recovered (" + uses + " catches left)" +
+      (recDrop.note ? " · Bag full — " + recDrop.note : " — back in your bag"));
     tone(520, 380, 0.09, "sine", 0.05);
     updateHUD(); saveGame();
     return true;
@@ -12626,8 +12969,9 @@
     if (msg.act === "collect") grantSnareCatch(msg.meat, msg.hide, !!msg.broke);
     else if (msg.act === "recover") {
       var uses = Math.max(1, Math.min(3, Math.floor(msg.uses) || 3));
-      if (addItem("snareTrap", 1, { dur: uses }))
-        toast("Snare recovered — back in your bag (" + uses + " catches left)");
+      var recAck = addItemOrDrop("snareTrap", 1, { dur: uses });
+      toast("Snare recovered (" + uses + " catches left)" +
+        (recAck.note ? " · Bag full — " + recAck.note : " — back in your bag"));
       updateHUD(); saveGame();
     }
   }
@@ -12861,22 +13205,20 @@
         : "No leather yet — hang a rabbit hide first");
       return false;
     }
-    var room = capacityFor("leather");
-    if (room <= 0) { bagFullToast("make room for leather"); return false; }
     if (COOP && COOP.mode === "guest") {
       coopSend({ t: "rack", act: "collect", x: rack.x, z: rack.z,
-                 max: Math.min(room, rack.ready) });
+                 max: rack.ready });
       return true;   /* ack grants the leather + Hunter XP */
     }
-    var take = Math.min(room, rack.ready);
-    rack.ready -= take;
-    addItem("leather", take);
+    var take = rack.ready;
+    rack.ready = 0;
+    var leatherDrop = addItemOrDrop("leather", take);
     syncRackVisual(rack);
     addXP("hunter", 15 * take);
     tone(620, 880, 0.12, "sine", 0.07);
     toast("Leather ×" + take + " collected · +" + (15 * take) +
       " Hunter XP (Lv" + hunterLevel() + ")" +
-      (rack.ready ? " · " + rack.ready + " still on the rack" : ""));
+      (leatherDrop.note ? " · Bag full — " + leatherDrop.note : ""));
     updateHUD(); saveGame();
     return true;
   }
@@ -12889,10 +13231,6 @@
     }
     if (rackLoad(rack) > 0) {
       toast("Collect the hides/leather first — the rack isn't empty");
-      return false;
-    }
-    if (!salvageLabel()) {
-      bagFullToast("make room to salvage — store gear in a storage box");
       return false;
     }
     var rx = rack.x, rz = rack.z;
@@ -12988,17 +13326,18 @@
   }
   function guestRackAck(msg) {
     if (msg.act === "load" && !msg.ok) {
-      addItem("hide", 1);
+      addItemOrDrop("hide", 1);
       toast("The rack couldn't take that hide — it's back in your bag");
       updateHUD(); saveGame();
     } else if (msg.act === "collect") {
       var n = Math.max(0, Math.min(RACK_CAPACITY, Math.floor(msg.n) || 0));
       if (n > 0) {
-        addItem("leather", n);
+        var ackDrop = addItemOrDrop("leather", n);
         addXP("hunter", 15 * n);
         tone(620, 880, 0.12, "sine", 0.07);
         toast("Leather ×" + n + " collected · +" + (15 * n) +
-          " Hunter XP (Lv" + hunterLevel() + ")");
+          " Hunter XP (Lv" + hunterLevel() + ")" +
+          (ackDrop.note ? " · Bag full — " + ackDrop.note : ""));
       } else toast("No leather ready on that rack yet");
       updateHUD(); saveGame();
     }
@@ -13330,7 +13669,8 @@
       MARA.z);
     MARA.group.rotation.y = MARA.angle;
     MARA.group.visible = Math.hypot(MARA.x - P.x, MARA.z - P.z) < 58;
-    if (dialogueOpen &&
+    if (dialogueOpen && dialogueTarget &&
+        dialogueTarget.type === "mara" &&
         Math.hypot(MARA.x - P.x, MARA.z - P.z) > 7.5)
       closeMaraDialogue();
   }
@@ -13340,7 +13680,7 @@
   var dialogueEl = document.getElementById("dialogue");
   var dlgTextEl = document.getElementById("dlgText");
   var dlgChoicesEl = document.getElementById("dlgChoices");
-  (function drawMaraPortrait() {
+  function drawMaraPortrait() {
     var c = document.getElementById("dlgPortrait");
     if (!c) return;
     var g = c.getContext("2d"), w = c.width, h = c.height;
@@ -13374,7 +13714,8 @@
     g.fillStyle = "rgba(232,168,188,.75)";
     g.beginPath(); g.ellipse(w * 0.29, h * 0.52, w * 0.05, h * 0.028, 0, 0, Math.PI * 2); g.fill();
     g.beginPath(); g.ellipse(w * 0.53, h * 0.52, w * 0.05, h * 0.028, 0, 0, Math.PI * 2); g.fill();
-  })();
+  }
+  drawMaraPortrait();
   function questObjectiveText() {
     if (QUEST.stage === 1)
       return "<b>Mara:</b> clear the barn yard — " + QUEST.kills + "/5 zombies";
@@ -13390,6 +13731,18 @@
   function updateObjectivePill() {
     if (!objectiveEl) return;
     var html = questObjectiveText();
+    var downed = NPCS.filter(function (n) {
+      return n.state === "downed";
+    });
+    if (downed.length) {
+      var dline = downed.map(function (n) {
+        return "<b>" + n.name + " is down!</b> Revive with " +
+          NPC_REVIVE_BANDAGES + " bandages (have ×" + G.bandages +
+          ") — self-recovers in " +
+          Math.ceil(Math.max(0, n.downedT)) + "s";
+      }).join("<br>");
+      html = html ? html + "<br>" + dline : dline;
+    }
     if (!html) {
       if (objectiveEl.style.display !== "none")
         objectiveEl.style.display = "none";
@@ -13401,15 +13754,16 @@
   }
   function grantQuestReward() {
     /* tactical bag: straight onto the back if the bag slot is
-       free, else into the bag; false when there's no room at all */
+       free, else into the bag, else (Phase 14) dropped in a gear
+       box at your feet — the reward is never refused */
     if (!INV.bag) {
       INV.bag = "tacticalBag";
       setCapacitySlots();
       syncCounts(); syncWeaponVisual();
       return true;
     }
-    if (addItem("tacticalBag", 1)) return true;
-    return false;
+    addItemOrDrop("tacticalBag", 1);
+    return true;
   }
   function finishQuest() {
     QUEST.stage = 4;
@@ -13442,19 +13796,14 @@
       coopSend({ t: "quest", act: "give" });
       return;   /* ack consumes + grants, so two guests can't double-dip */
     }
-    if (!INV.bag || canAddItem("tacticalBag", 1)) {
-      G.bandages -= 3;
-      grantQuestReward();
-      finishQuest();
-      toast("Mara trades her tactical bag (+5 slots) for the bandages. Fair deal.");
-      tone(660, 880, 0.14, "sine", 0.07);
-      tone(880, 1174, 0.18, "sine", 0.07, 0.12);
-      updateHUD();
-      renderMaraDialogue();
-    } else {
-      toast("Your bag is full and you're wearing one — store something, " +
-        "then Mara hands over the tactical bag");
-    }
+    G.bandages -= 3;
+    grantQuestReward();
+    finishQuest();
+    toast("Mara trades her tactical bag (+5 slots) for the bandages. Fair deal.");
+    tone(660, 880, 0.14, "sine", 0.07);
+    tone(880, 1174, 0.18, "sine", 0.07, 0.12);
+    updateHUD();
+    renderMaraDialogue();
   }
   /* host side of guest quest actions */
   function hostQuestAction(id, g, msg) {
@@ -13481,7 +13830,7 @@
   }
   function guestQuestAck(msg) {
     if (msg.act !== "give") return;
-    if (G.bandages >= 3 && (!INV.bag || canAddItem("tacticalBag", 1))) {
+    if (G.bandages >= 3) {
       G.bandages -= 3;
       grantQuestReward();
       QUEST.stage = 4;
@@ -13493,9 +13842,7 @@
       if (dialogueOpen) renderMaraDialogue();
     } else {
       coopSend({ t: "quest", act: "rewardFail" });
-      toast(G.bandages < 3
-        ? "Mara needs 3 bandages — you have ×" + G.bandages
-        : "Bag full — store something, then Mara hands over the tactical bag");
+      toast("Mara needs 3 bandages — you have ×" + G.bandages);
     }
   }
   var maraAmbientLines = [
@@ -13567,6 +13914,11 @@
     }
     QUEST.met = true;
     P.angle = Math.atan2(MARA.x - P.x, MARA.z - P.z);
+    dialogueTarget = { type: "mara" };
+    var nameEl = document.getElementById("dlgName");
+    if (nameEl) nameEl.innerHTML = "Mara<small>Hoang Family Farm</small>";
+    drawMaraPortrait();
+    dialogueEl.setAttribute("aria-label", "Talking with Mara");
     dialogueOpen = true;
     dialogueEl.hidden = false;
     guardMenuTap();
@@ -13577,6 +13929,7 @@
   function closeMaraDialogue() {
     if (!dialogueOpen) return;
     dialogueOpen = false;
+    dialogueTarget = null;
     if (dialogueEl) dialogueEl.hidden = true;
     guardMenuTap();
   }
@@ -13615,6 +13968,2466 @@
       saveGame();
     });
     updateDryingRacks(dt);
+  }
+
+
+  /* ================================================================
+     DEAD TOWN — Phase 14 roaming survivors
+     June, Silas and Rosa walk the streets on their own. They
+     defend themselves against zombies but never loot. They don't
+     die: at 0 HP they go downed and wait for a revive (2
+     bandages) or crawl back up after 3 minutes at low HP.
+     Occasionally they ask for food and reward a random material
+     (never weapons, armor or accessories). Every interaction
+     raises friendship: Lv3 recruit as a follower (proactive
+     combat, periodic food, no petting — that would be weird),
+     Lv5 manage their inventory and gear them like yourself.
+     One follower total, Biscuit included: recruit a human and
+     Biscuit waits by your placed campfire (or vanishes until you
+     place one); talk to him to switch back, and the human returns
+     to roaming keeping inventory, levels, gear and friendship.
+     Roamers occasionally drive unlocked cars to Maple Gas to
+     refuel (road-grid driving, abandon if blocked or swarmed).
+     Followers ride passenger — car seat, scooter pillion behind
+     you, tractor fender. They favour ranged weapons + ammo
+     (bow included), conserve ammo against a single zombie, and
+     default to the axe. Host simulates; guests get puppets in
+     the snapshot and act through validated messages, exactly
+     like Mara's quest. Friendship + follower are per player.
+     ================================================================ */
+  var NPC_DEFS = [
+    { id: "june", name: "June", role: "Maple Street mechanic",
+      accent: "#f28c28", accentHex: 0xf28c28,
+      jacket: 0xd96c2c, pants: 0x3c4654, skin: 0xe0a878,
+      hair: 0x2e2118, hairStyle: "bob", hat: 0x2b4a6b,
+      x: -30, z: 12.5, angle: 1.2, hunger: 55,
+      homeLines: [12.5, 39.5, -75.5],
+      kit: function (n) {
+        n.bag = "duffleBag";
+        addToSlots(n.slots, "planks", 4);
+        addToSlots(n.slots, "metal", 2);
+        n.food = 2; n.bandages = 1;
+      },
+      lines: {
+        greet: "June. I kept half the cars on Maple Street running before all this. Still do, when I can find one unlocked.",
+        hungry: "Hate to ask, but my stomach's running on fumes. Got anything edible? I'll trade you something useful.",
+        thanks: "You're a lifesaver. Here — take this, I pulled it together on my rounds.",
+        recruit: "You want me watching your back? Done. I fight first and ask questions later — just keep me fed.",
+        part: "Alright, back to my rounds. Holler if you need me — I'll keep my gear and my wits about me.",
+        ambient: [
+          "Unlocked cars with low tanks? I drive them to Maple Gas and top them up. Town's better with fuel in it.",
+          "Axe is honest work, but give me a pistol and shells and I'll clear a street.",
+          "Biscuit's a good judge of character. He liked you, so I do too.",
+          "Lock your car if you don't want me refueling it. I only take the unlocked ones."
+        ]
+      } },
+    { id: "silas", name: "Silas", role: "North Harlow hermit",
+      accent: "#8fce62", accentHex: 0x8fce62,
+      jacket: 0x5d6b3a, pants: 0x4a4038, skin: 0xd8b088,
+      hair: 0xb8b0a4, hairStyle: "beard", hat: 0x6b5d4a,
+      x: 16, z: -109.5, angle: -1.4, hunger: 74,
+      homeLines: [-75.5, -109.5, -143.5, -35.5],
+      kit: function (n) {
+        n.hasBow = true;
+        addToSlots(n.slots, "arrows", 8);
+        addToSlots(n.slots, "hide", 2);
+        n.food = 1; n.rawFood = 1; n.bandages = 1;
+      },
+      lines: {
+        greet: "Silas. Lived up North Harlow way before it was fashionable to die there. Bow's quiet. I like quiet.",
+        hungry: "Haven't eaten since yesterday. Share a bite and I'll share what I've scavenged — fair trade.",
+        thanks: "Much obliged. Here, this'll serve you better than it serves me.",
+        recruit: "Walk with you? Hm. You seem the sort who survives. I'll keep the dead off your back — feed me now and then.",
+        part: "Back to the north roads, then. I'll keep my bow and my gear. Find me if you need a quiet hand.",
+        ambient: [
+          "Bow over gunfire, every time. A shot calls the whole street; an arrow calls nobody.",
+          "Snares by the field edge, walk away, come back to rabbit. Old ways still work.",
+          "North Harlow's quieter. Quieter isn't safer, but it suits me.",
+          "Give me arrows and a clear line and I'll drop a brute before it reaches you. Slowly, mind."
+        ]
+      } },
+    { id: "rosa", name: "Rosa", role: "clinic nurse",
+      accent: "#e87aa1", accentHex: 0xe87aa1,
+      jacket: 0xc94f7c, pants: 0xf2efe6, skin: 0xc98a5e,
+      hair: 0x1f1610, hairStyle: "ponytail", hat: null,
+      x: -14, z: 28.5, angle: 2.4, hunger: 68,
+      homeLines: [39.5, 12.5, -35.5],
+      kit: function (n) {
+        n.hasPistol = true; n.mag = 4;
+        addToSlots(n.slots, "pistolAmmo", 8);
+        n.food = 2; n.bandages = 3;
+      },
+      lines: {
+        greet: "Rosa — I was a nurse at Maple Clinic. Still patch people up when I can. The dead don't book appointments.",
+        hungry: "I'm running on empty and I can't help anyone like this. Spare some food? I'll make it worth your while.",
+        thanks: "Thank you — truly. Here, take this. Supplies should go where they're needed.",
+        recruit: "I'll come with you. I shoot straight, I don't panic, and I know which end of a bandage is which. Just don't let me starve.",
+        part: "Okay, I'll do my rounds again. My gear stays with me — come find me when you want company.",
+        ambient: [
+          "Two bandages will get a downed survivor back on their feet. Remember that if you find me on the ground.",
+          "The clinic still has supplies if you're careful. Dressers and trunks, too.",
+          "I conserve ammo — one zombie gets the axe, a crowd gets the pistol.",
+          "Biscuit follows you like you hung the moon. Dogs know."
+        ]
+      } }
+  ];
+  var NPC_FRIEND_XP = [0, 30, 80, 150, 240]; /* Lv1..Lv5 thresholds */
+  var NPC_H_LINES = [12.5, 39.5, -35.5, -75.5, -109.5, -143.5];
+  var NPC_ROAD_Z = [7, 34, -38, -78, -112, -146];
+  var NPC_DOWNED_SECONDS = 180, NPC_REVIVE_BANDAGES = 2;
+
+  function npcById(id) {
+    for (var i = 0; i < NPCS.length; i++)
+      if (NPCS[i].id === id) return NPCS[i];
+    return null;
+  }
+  function npcFriendXP(npc, pid) {
+    return (npc.friendship && npc.friendship[pid]) || 0;
+  }
+  function npcFriendLevel(npc, pid) {
+    var xp = npcFriendXP(npc, pid), lv = 1;
+    for (var i = 1; i < NPC_FRIEND_XP.length; i++)
+      if (xp >= NPC_FRIEND_XP[i]) lv = i + 1;
+    return lv;
+  }
+  function npcHearts(npc, pid) {
+    var lv = npcFriendLevel(npc, pid), s = "";
+    for (var i = 0; i < 5; i++) s += i < lv ? "♥" : "♡";
+    return s;
+  }
+  function npcCapacity(npc) {
+    return BASE_SLOTS + (npc.bag ? (itemDef(npc.bag).bonus || 0) : 0);
+  }
+  function npcSetCapacity(npc) {
+    var cap = npcCapacity(npc);
+    while (npc.slots.length < cap) npc.slots.push(null);
+    if (npc.slots.length > cap) {
+      var kept = npc.slots.filter(function (s) { return !!s; });
+      npc.slots = kept;
+      while (npc.slots.length < cap) npc.slots.push(null);
+    }
+  }
+  function npcFoodTotal(npc) {
+    return npc.food + npc.rawFood + npc.cookedFood;
+  }
+  function npcAmmoCount(npc, id) {
+    var n = countInSlots(npc.slots, id);
+    if (id === "arrows" && npc.accessory === "quiver")
+      n += npc.quiverArrows || 0;
+    return n;
+  }
+  function npcOwnerPos(npc) {
+    if (!npc.followerOf) return null;
+    if (npc.followerOf === "local")
+      return { x: P.x, z: P.z, angle: P.angle, dead: G.dead,
+               car: drivingCar || (COOP && COOP.passengerCar) || null,
+               name: "you" };
+    if (COOP && COOP.mode === "host" && COOP.guests[npc.followerOf]) {
+      var g = COOP.guests[npc.followerOf];
+      if (!g.state) return null;
+      return { x: g.state.x, z: g.state.z, angle: g.state.angle || 0,
+               dead: !!g.state.dead,
+               car: (typeof g.state.car === "number" && cars[g.state.car])
+                 ? cars[g.state.car] : null,
+               name: g.name };
+    }
+    return null;
+  }
+  function npcNearPlayer(npc, d) {
+    return Math.hypot(npc.x - P.x, npc.z - P.z) < (d || 30);
+  }
+  function npcToast(npc, msg, range) {
+    if (npcNearPlayer(npc, range || 34)) toast(msg);
+    if (COOP && COOP.mode === "host")
+      coopBroadcast({ t: "toast", msg: msg });
+  }
+  function addFriendship(npc, pid, amt, why) {
+    if (!npc.friendship) npc.friendship = {};
+    var before = npcFriendLevel(npc, pid);
+    npc.friendship[pid] = Math.min(999, npcFriendXP(npc, pid) + amt);
+    var after = npcFriendLevel(npc, pid);
+    if (after > before) {
+      var msg = npc.name + " friendship Lv" + after + " " +
+        npcHearts(npc, pid) +
+        (after === 3 ? " — you can recruit " + npc.name + " as a follower!"
+         : after === 5 ? " — you can manage " + npc.name + "'s gear!"
+         : "");
+      if (pid === "local") { toast(msg); tone(660, 990, 0.16, "sine", 0.07); }
+      else if (COOP && COOP.mode === "host")
+        coopSendTo(pid, { t: "toast", msg: msg });
+      npcSyncNameplate(npc);
+    }
+    saveGameSoon();
+    return after;
+  }
+
+  /* ---------- models ---------- */
+  function npcNameplate(npc) {
+    var tex = canvasTex(256, 64, function (g, w, h) {
+      g.fillStyle = "rgba(20,26,34,.78)";
+      g.beginPath();
+      if (g.roundRect) g.roundRect(43, 6, w - 86, h - 12, 22);
+      else g.rect(43, 6, w - 86, h - 12);
+      g.fill();
+      g.strokeStyle = npc.def.accent; g.lineWidth = 4; g.stroke();
+      g.fillStyle = "#fff7ea";
+      g.font = "800 27px 'Avenir Next','Segoe UI',sans-serif";
+      g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(npc.name, w / 2, h / 2 - 8);
+      g.fillStyle = npc.def.accent;
+      g.font = "800 19px 'Avenir Next','Segoe UI',sans-serif";
+      g.fillText(npcHearts(npc, npcPlatePid()), w / 2, h / 2 + 17);
+    });
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false
+    }));
+    sp.scale.set(1.85, 0.46, 1);
+    sp.position.y = 2.78;
+    return sp;
+  }
+  function npcPlatePid() {
+    return COOP && COOP.mode === "guest" ? COOP.myId : "local";
+  }
+  function npcSyncNameplate(npc) {
+    if (!npc.parts || !npc.parts.plate) return;
+    var lv = npcFriendLevel(npc, npcPlatePid());
+    if (npc.plateLv === lv) return;
+    npc.plateLv = lv;
+    var old = npc.parts.plate;
+    var fresh = npcNameplate(npc);
+    fresh.position.copy(old.position);
+    npc.group.remove(old);
+    if (old.material.map) old.material.map.dispose();
+    old.material.dispose();
+    npc.group.add(fresh);
+    npc.parts.plate = fresh;
+  }
+  function npcBubble(npc) {
+    var tex = canvasTex(192, 80, function (g, w, h) {
+      g.fillStyle = "rgba(255,247,234,.95)";
+      g.beginPath();
+      if (g.roundRect) g.roundRect(14, 8, w - 28, h - 30, 20);
+      else g.rect(14, 8, w - 28, h - 30);
+      g.fill();
+      g.beginPath();
+      g.moveTo(w / 2 - 12, h - 24); g.lineTo(w / 2 + 12, h - 24);
+      g.lineTo(w / 2, h - 4); g.closePath(); g.fill();
+      g.strokeStyle = npc.def.accent; g.lineWidth = 4;
+      g.beginPath();
+      if (g.roundRect) g.roundRect(14, 8, w - 28, h - 30, 20);
+      else g.rect(14, 8, w - 28, h - 30);
+      g.stroke();
+      g.fillStyle = "#1c2733";
+      g.font = "800 30px 'Avenir Next','Segoe UI',sans-serif";
+      g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(npc.bubbleText || "", w / 2, (h - 22) / 2 + 6);
+    });
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false
+    }));
+    sp.scale.set(1.55, 0.65, 1);
+    sp.position.y = 3.35;
+    sp.visible = false;
+    return sp;
+  }
+  function npcSyncBubble(npc) {
+    var want = npc.state === "downed" ? "HELP!"
+      : npc.wantsFood ? "FOOD?" : "";
+    if (npc.bubbleText === want && npc.parts && npc.parts.bubble) {
+      npc.parts.bubble.visible = !!want;
+      return;
+    }
+    npc.bubbleText = want;
+    if (!npc.parts) return;
+    var old = npc.parts.bubble;
+    var fresh = npcBubble(npc);
+    fresh.visible = !!want;
+    if (old) {
+      npc.group.remove(old);
+      if (old.material.map) old.material.map.dispose();
+      old.material.dispose();
+    }
+    npc.group.add(fresh);
+    npc.parts.bubble = fresh;
+  }
+  function buildNPCModel(npc) {
+    var def = npc.def;
+    var g = new THREE.Group();
+    g.position.set(npc.x, 0, npc.z); g.rotation.y = npc.angle;
+    scene.add(g);
+    npc.group = g;
+    var jacketMat = mat(def.jacket, 0.88).clone();
+    var skinMat = mat(def.skin, 0.65).clone();
+    jacketMat.emissive = new THREE.Color(0xff3b1f);
+    jacketMat.emissiveIntensity = 0;
+    skinMat.emissive = new THREE.Color(0xff3b1f);
+    skinMat.emissiveIntensity = 0;
+    var pants = mat(def.pants, 0.92);
+    function leg(side) {
+      var pivot = new THREE.Group();
+      pivot.position.set(0.15 * side, 0.88, 0); g.add(pivot);
+      var limb = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.115, 0.52, 4, 10), pants);
+      limb.position.y = -0.38; limb.castShadow = true; pivot.add(limb);
+      rbox(pivot, 0.19, 0.11, 0.34, mat(0x33302c, 0.9), 0, -0.82, 0.06, 0.04);
+      return pivot;
+    }
+    function arm(side) {
+      var pivot = new THREE.Group();
+      pivot.position.set(0.37 * side, 1.52, 0); g.add(pivot);
+      var limb = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.095, 0.42, 4, 10), jacketMat);
+      limb.position.y = -0.3; limb.castShadow = true; pivot.add(limb);
+      ball(pivot, 0.09, skinMat, 0, -0.62, 0);
+      return pivot;
+    }
+    var legL = leg(1), legR = leg(-1), armL = arm(1), armR = arm(-1);
+    rbox(g, 0.64, 0.78, 0.4, jacketMat, 0, 1.26, 0, 0.13);
+    box(g, 0.66, 0.13, 0.42, mat(0x2e2a26, 0.9), 0, 0.9, 0);
+    box(g, 0.09, 0.58, 0.03, mat(def.accentHex, 0.7), 0, 1.3, 0.21)
+      .castShadow = false;
+    cyl(g, 0.09, 0.1, 0.16, skinMat, 0, 1.72, 0, 10);
+    ball(g, 0.27, skinMat, 0, 1.98, 0);
+    ball(g, 0.045, mat(0x2b2118, 0.5), -0.1, 2.02, 0.24).castShadow = false;
+    ball(g, 0.045, mat(0x2b2118, 0.5), 0.1, 2.02, 0.24).castShadow = false;
+    ball(g, 0.05, mat(def.skin, 0.65), 0, 1.94, 0.27).castShadow = false;
+    var hairMat = mat(def.hair, 0.92);
+    if (def.hairStyle === "bob") {
+      var bob = new THREE.Mesh(
+        new THREE.SphereGeometry(0.3, 18, 12, 0, Math.PI * 2, 0,
+          Math.PI * 0.62), hairMat);
+      bob.position.set(0, 2.02, -0.04); bob.rotation.x = -0.18;
+      bob.castShadow = true; g.add(bob);
+      box(g, 0.5, 0.34, 0.12, hairMat, 0, 1.82, -0.24);
+      if (def.hat) {
+        var cap = new THREE.Mesh(
+          new THREE.SphereGeometry(0.29, 18, 10, 0, Math.PI * 2, 0,
+            Math.PI * 0.45), mat(def.hat, 0.8));
+        cap.position.set(0, 2.1, -0.02); cap.castShadow = true; g.add(cap);
+        var brimB = cyl(g, 0.2, 0.2, 0.04, mat(def.hat, 0.8), 0, 2.16, -0.3, 14);
+        brimB.scale.set(1, 1, 1.25); /* backwards cap */
+      }
+    } else if (def.hairStyle === "ponytail") {
+      var hairTop = new THREE.Mesh(
+        new THREE.SphereGeometry(0.29, 18, 10, 0, Math.PI * 2, 0,
+          Math.PI * 0.55), hairMat);
+      hairTop.position.set(0, 2.04, -0.03); hairTop.rotation.x = -0.3;
+      hairTop.castShadow = true; g.add(hairTop);
+      var tail = cyl(g, 0.07, 0.11, 0.62, hairMat, 0, 1.78, -0.3, 10);
+      tail.rotation.x = 0.22;
+      ball(g, 0.09, mat(def.accentHex, 0.7), 0, 2.08, -0.24)
+        .castShadow = false;
+    } else { /* beard + flat cap */
+      var beard = ball(g, 0.21, hairMat, 0, 1.8, 0.13, 1, 1.25, 0.8);
+      beard.castShadow = true;
+      var flat = cyl(g, 0.3, 0.32, 0.13, mat(def.hat, 0.9), 0, 2.2, 0, 16);
+      flat.castShadow = true;
+      var peak = cyl(g, 0.19, 0.19, 0.035, mat(def.hat, 0.9), 0, 2.16, 0.3, 14);
+      peak.scale.set(1.1, 1, 1.2);
+      box(g, 0.44, 0.3, 0.1, hairMat, 0, 1.95, -0.25);
+    }
+    /* worn gear, toggled by npcSyncGearVisual */
+    var duffle = new THREE.Group(); g.add(duffle);
+    var duffBody = cyl(duffle, 0.24, 0.24, 0.72, mat(0x4a6b4f, 0.9),
+      0, 1.3, -0.36, 12);
+    duffBody.rotation.z = Math.PI / 2;
+    box(duffle, 0.5, 0.08, 0.3, mat(0x3a5540, 0.9), 0, 1.3, -0.36)
+      .castShadow = false;
+    var tactical = new THREE.Group(); g.add(tactical);
+    rbox(tactical, 0.56, 0.72, 0.3, mat(0x3a4038, 0.9), 0, 1.3, -0.37, 0.08);
+    box(tactical, 0.4, 0.24, 0.08, mat(0x2e332c, 0.9), 0, 1.12, -0.54)
+      .castShadow = false;
+    var armor = new THREE.Group(); g.add(armor);
+    rbox(armor, 0.7, 0.62, 0.47, mat(0x7a5c3e, 0.95), 0, 1.32, 0, 0.12);
+    box(armor, 0.72, 0.1, 0.49, mat(0x5d4630, 0.95), 0, 1.08, 0)
+      .castShadow = false;
+    var quiver = new THREE.Group(); g.add(quiver);
+    var qBody = cyl(quiver, 0.13, 0.11, 0.66, mat(0x6b4a2c, 0.9),
+      0.3, 1.42, -0.34, 10);
+    qBody.rotation.z = 0.35;
+    [-0.05, 0.04].forEach(function (dx) {
+      var shaft = cyl(quiver, 0.016, 0.016, 0.5, mat(0xc9a86a, 0.8),
+        0.3 + dx - 0.1, 1.86, -0.34, 6);
+      shaft.rotation.z = 0.35; shaft.castShadow = false;
+    });
+    var snareHip = new THREE.Group(); g.add(snareHip);
+    var loop = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.028, 8, 20),
+      mat(0xb8bcc2, 0.4, 0.8));
+    loop.position.set(-0.4, 0.98, 0.05); loop.rotation.y = 0.4;
+    snareHip.add(loop);
+    var trowelHip = new THREE.Group(); g.add(trowelHip);
+    box(trowelHip, 0.05, 0.3, 0.12, mat(0x9aa2aa, 0.35, 0.85),
+      -0.4, 0.92, 0.05).castShadow = false;
+    cyl(trowelHip, 0.035, 0.035, 0.16, mat(0x9a6a44, 0.85),
+      -0.4, 1.12, 0.05, 8).castShadow = false;
+    /* hand weapons, toggled by npc.weapon */
+    function handWeapon(build) {
+      var w = new THREE.Group();
+      w.position.set(0, -0.62, 0.03);
+      armR.add(w);
+      build(w);
+      w.visible = false;
+      return w;
+    }
+    var wAxe = handWeapon(function (w) {
+      w.rotation.x = 0.35; w.rotation.y = Math.PI;
+      cyl(w, 0.035, 0.042, 0.82, mat(0x9a6a44, 0.85), 0, -0.26, 0, 9);
+      box(w, 0.08, 0.26, 0.36, mat(0x8a9299, 0.35, 0.85), 0, -0.58, 0.1);
+      box(w, 0.05, 0.34, 0.1, mat(0xd8dde2, 0.22, 0.9), 0, -0.6, 0.3);
+    });
+    var wPistol = handWeapon(function (w) {
+      rbox(w, 0.085, 0.3, 0.13, mat(0x4a3626, 0.85), 0, 0.02, -0.01, 0.03);
+      rbox(w, 0.075, 0.42, 0.11, mat(0x2e3238, 0.38, 0.75), 0, -0.22, 0.055, 0.02);
+    });
+    var wShotgun = handWeapon(function (w) {
+      var barrel = cyl(w, 0.045, 0.045, 1.05, mat(0x2e3238, 0.35, 0.8),
+        0, -0.45, 0.05, 10);
+      barrel.castShadow = true;
+      rbox(w, 0.11, 0.34, 0.16, mat(0x7a5636, 0.85), 0, -0.12, 0.02, 0.04);
+      rbox(w, 0.1, 0.42, 0.14, mat(0x6b4a2c, 0.85), 0, 0.28, -0.06, 0.04);
+    });
+    var wBow = handWeapon(function (w) {
+      w.rotation.x = Math.PI / 2;
+      var limbMat = mat(0x6b4a2c, 0.85);
+      var upper = cyl(w, 0.028, 0.04, 0.78, limbMat, 0, 0.42, 0.08, 8);
+      upper.rotation.x = 0.24;
+      var lower = cyl(w, 0.04, 0.028, 0.78, limbMat, 0, -0.42, 0.08, 8);
+      lower.rotation.x = -0.24;
+      var string = cyl(w, 0.008, 0.008, 1.5, mat(0xe8e2d4, 0.6), 0, 0, -0.1, 5);
+      string.castShadow = false;
+    });
+    var bar = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: barTex, color: 0x7ec850, transparent: true, opacity: 0.92,
+      depthWrite: false
+    }));
+    bar.scale.set(0.95, 0.16, 1); bar.position.y = 2.5; g.add(bar);
+    npc.parts = {
+      legL: legL, legR: legR, armL: armL, armR: armR,
+      jacketMat: jacketMat, skinMat: skinMat, bar: bar,
+      duffle: duffle, tactical: tactical, armor: armor, quiver: quiver,
+      snareHip: snareHip, trowelHip: trowelHip,
+      weapons: { axe: wAxe, pistol: wPistol, shotgun: wShotgun, bow: wBow },
+      plate: null, bubble: null
+    };
+    npc.plateLv = -1;
+    npcSyncNameplate(npc);
+    npc.bubbleText = null;
+    npcSyncBubble(npc);
+    npcSyncGearVisual(npc);
+  }
+  function npcSyncGearVisual(npc) {
+    if (!npc.parts) return;
+    var p = npc.parts;
+    p.duffle.visible = npc.bag === "duffleBag";
+    p.tactical.visible = npc.bag === "tacticalBag";
+    p.armor.visible = npc.armor === "paddedArmor";
+    p.quiver.visible = npc.accessory === "quiver";
+    p.snareHip.visible = npc.accessory === "snareTrap";
+    p.trowelHip.visible = npc.accessory === "trowel";
+    Object.keys(p.weapons).forEach(function (w) {
+      p.weapons[w].visible = npc.weapon === w &&
+        npc.state !== "downed" && !npc.rideCar && !npc.car;
+    });
+  }
+  function npcSyncBar(npc) {
+    if (!npc.parts) return;
+    var frac = Math.max(0, npc.hp) / npc.maxHp;
+    npc.parts.bar.scale.set(Math.max(0.02, 0.95 * frac), 0.16, 1);
+    npc.parts.bar.material.color.setHex(
+      npc.state === "downed" ? 0xe4572e
+      : frac > 0.55 ? 0x7ec850 : frac > 0.28 ? 0xf2b544 : 0xe4572e);
+    npc.parts.bar.visible = npc.state === "downed" || frac < 0.999 ||
+      !!npc.followerOf;
+  }
+
+  /* ---------- creation + save restore ---------- */
+  function createNPC(def, idx) {
+    var npc = {
+      id: def.id, name: def.name, def: def,
+      x: def.x, z: def.z, angle: def.angle, phase: idx * 2.1,
+      hp: 100, maxHp: 100, hunger: def.hunger,
+      state: "roam", /* roam · follow · downed · toCar · drive · ride */
+      followerOf: null, wait: false,
+      friendship: {}, met: {}, talkCdBy: {}, ambientIdx: 0,
+      slots: [null, null, null, null, null],
+      bag: null, armor: null, accessory: null,
+      quiverArrows: 0, accessoryDur: 0,
+      food: 0, rawFood: 0, cookedFood: 0, bandages: 0,
+      hasPistol: false, mag: 0, hasShotgun: false, shellMag: 0,
+      hasBow: false, weapon: "axe",
+      meleeXP: 60, shootXP: 60,
+      waypoints: [], dwell: 4 + idx * 5, stuckT: 0, speedNow: 0,
+      atkCd: 0, swingT: 1, reloadT: 0, flashT: 0, knockX: 0, knockZ: 0,
+      downedT: 0, wantsFood: false, requestCd: 30 + idx * 40,
+      hungryToastAt: -99, driveCd: 150 + idx * 130 + Math.random() * 90,
+      car: null, drivePhase: null, driveWaypoints: [], driveStuckT: 0,
+      driveFails: 0, reverseT: 0, driveOrigin: null, refuelT: 0,
+      rideCar: null, rideSeat: null,
+      netX: def.x, netZ: def.z, netAngle: def.angle, plateLv: -1,
+      bubbleText: null, group: null, parts: null
+    };
+    def.kit(npc);
+    npcSetCapacity(npc);
+    buildNPCModel(npc);
+    NPCS.push(npc);
+    return npc;
+  }
+  NPC_DEFS.forEach(createNPC);
+  (function restoreNPCs() {
+    if (savedNPCs) {
+      savedNPCs.slice(0, 3).forEach(function (sv) {
+        if (!sv) return;
+        var npc = npcById(sv.id);
+        if (!npc) return;
+        function num(v, lo, hi, fb) {
+          v = Number(v);
+          return isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
+        }
+        npc.x = num(sv.x, BOUNDS.minX, BOUNDS.maxX, npc.x);
+        npc.z = num(sv.z, BOUNDS.minZ, BOUNDS.maxZ, npc.z);
+        npc.angle = num(sv.angle, -7, 7, npc.angle);
+        npc.hp = num(sv.hp, 0, npc.maxHp, npc.hp);
+        npc.hunger = num(sv.hunger, 0, 100, npc.hunger);
+        if (sv.friendship && typeof sv.friendship === "object") {
+          npc.friendship = {};
+          Object.keys(sv.friendship).slice(0, 8).forEach(function (pid) {
+            npc.friendship[pid] =
+              Math.floor(num(sv.friendship[pid], 0, 999, 0));
+          });
+        }
+        if (sv.met && typeof sv.met === "object") npc.met = sv.met;
+        npc.bag = ITEMS[sv.bag] && ITEMS[sv.bag].slot === "bag"
+          ? sv.bag : null;
+        npc.armor = ITEMS[sv.armor] && ITEMS[sv.armor].slot === "armor"
+          ? sv.armor : null;
+        npc.accessory = ITEMS[sv.accessory] &&
+          ITEMS[sv.accessory].slot === "accessory" ? sv.accessory : null;
+        npc.quiverArrows = npc.accessory === "quiver"
+          ? Math.floor(num(sv.quiverArrows, 0, QUIVER_CAP, 0)) : 0;
+        npc.accessoryDur = npc.accessory === "snareTrap"
+          ? Math.floor(num(sv.accessoryDur, 1, 3, 3)) : 0;
+        npc.slots = deserializeSlots(sv.slots,
+          Math.max(npcCapacity(npc),
+            Array.isArray(sv.slots) ? sv.slots.length : 0));
+        npcSetCapacity(npc);
+        npc.food = Math.floor(num(sv.food, 0, 99, 0));
+        npc.rawFood = Math.floor(num(sv.rawFood, 0, 99, 0));
+        npc.cookedFood = Math.floor(num(sv.cookedFood, 0, 99, 0));
+        npc.bandages = Math.floor(num(sv.bandages, 0, 99, 0));
+        npc.hasPistol = !!sv.hasPistol;
+        npc.mag = Math.floor(num(sv.mag, 0, 6, 0));
+        npc.hasShotgun = !!sv.hasShotgun;
+        npc.shellMag = Math.floor(num(sv.shellMag, 0, 4, 0));
+        npc.hasBow = !!sv.hasBow;
+        npc.meleeXP = num(sv.meleeXP, 0, 999999, 60);
+        npc.shootXP = num(sv.shootXP, 0, 999999, 60);
+        npc.followerOf = sv.followerOf === "local" ? "local" : null;
+        npc.wait = !!sv.wait;
+        if (sv.downed && npc.hp <= 0) {
+          npc.state = "downed";
+          npc.downedT = num(sv.downedT, 5, NPC_DOWNED_SECONDS, 120);
+        } else if (npc.followerOf) npc.state = "follow";
+        if (npc.hp <= 0 && npc.state !== "downed") npc.hp = 25;
+        resolveOverlap(npc, 0.34);
+        npc.netX = npc.x; npc.netZ = npc.z; npc.netAngle = npc.angle;
+        npc.plateLv = -1;
+        npcSyncNameplate(npc);
+        npcSyncGearVisual(npc);
+        npcSyncBar(npc);
+      });
+    }
+    /* reconcile the local follower claim with Biscuit's mode */
+    var claimed = NPCS.filter(function (n) {
+      return n.followerOf === "local";
+    })[0] || null;
+    if (claimed) {
+      FOLLOWER = claimed.id;
+      if (DOG.mode === "follow") DOG.mode = "hidden";
+    } else if (FOLLOWER && FOLLOWER !== "dog") {
+      FOLLOWER = "dog";
+      DOG.mode = "follow";
+    }
+    if (FOLLOWER === "dog") DOG.mode = "follow";
+  })();
+
+  /* ---------- movement helpers ---------- */
+  function npcMoveToward(npc, tx, tz, speed, dt) {
+    var dx = tx - npc.x, dz = tz - npc.z;
+    var dist = Math.hypot(dx, dz);
+    npc.speedNow = 0;
+    if (dist < 0.05) return dist;
+    var stepX = dx / dist * speed * dt;
+    var stepZ = dz / dist * speed * dt;
+    var sub = Math.max(1, Math.ceil(
+      Math.max(Math.abs(stepX), Math.abs(stepZ)) / 0.1));
+    var moved = false;
+    for (var si = 0; si < sub; si++) {
+      if (canStepTo(npc.x, npc.z, npc.x + stepX / sub, npc.z, 0.34)) {
+        npc.x += stepX / sub; moved = true;
+      }
+      if (canStepTo(npc.x, npc.z, npc.x, npc.z + stepZ / sub, 0.34)) {
+        npc.z += stepZ / sub; moved = true;
+      }
+    }
+    npc.stuckT = moved ? 0 : npc.stuckT + dt;
+    npc.speedNow = moved ? speed : 0;
+    npc.angle = angleLerp(npc.angle, Math.atan2(dx, dz),
+      Math.min(1, dt * 7));
+    return Math.hypot(tx - npc.x, tz - npc.z);
+  }
+  function npcFollowWaypoints(npc, dt, speed, arriveR) {
+    if (!npc.waypoints.length) { npc.speedNow = 0; return true; }
+    var wp = npc.waypoints[0];
+    var dist = npcMoveToward(npc, wp.x, wp.z, speed, dt);
+    if (dist < (arriveR || 0.7) || npc.stuckT > 3.2) {
+      if (npc.stuckT > 3.2 && dist > 2.5) {
+        /* wedged on a prop: slip to the waypoint, Mara-style */
+        npc.x = wp.x; npc.z = wp.z;
+      }
+      npc.waypoints.shift();
+      npc.stuckT = 0;
+      return npc.waypoints.length === 0;
+    }
+    return false;
+  }
+  function npcNearestLine(z, lines) {
+    var best = lines[0], bestD = 1e9;
+    lines.forEach(function (l) {
+      var d = Math.abs(z - l);
+      if (d < bestD) { bestD = d; best = l; }
+    });
+    return best;
+  }
+  /* Manhattan route over the sidewalk/avenue grid so roamers
+     walk streets instead of cutting through houses */
+  function npcRoadRoute(fx, fz, tx, tz) {
+    var lineFrom = npcNearestLine(fz, NPC_H_LINES);
+    var lineTo = npcNearestLine(tz, NPC_H_LINES);
+    var pts = [];
+    function push(x, z) {
+      var last = pts[pts.length - 1];
+      if (!last || Math.hypot(x - last.x, z - last.z) > 1.2)
+        pts.push({ x: x, z: z });
+    }
+    if (lineFrom === lineTo && Math.abs(fx) < 43 && Math.abs(tx) < 43) {
+      push(fx, lineFrom); push(tx, lineTo); push(tx, tz);
+      return pts;
+    }
+    var vx = (fx + tx) / 2 < 0 ? -44.5 : 44.5;
+    push(fx, lineFrom); push(vx, lineFrom); push(vx, lineTo);
+    push(tx, lineTo); push(tx, tz);
+    return pts;
+  }
+  function npcPickRoamTarget(npc) {
+    var lines = npc.def.homeLines;
+    var line = Math.random() < 0.72
+      ? lines[Math.floor(Math.random() * lines.length)]
+      : NPC_H_LINES[Math.floor(Math.random() * NPC_H_LINES.length)];
+    var tx = -38 + Math.random() * 76;
+    npc.waypoints = npcRoadRoute(npc.x, npc.z, tx, line);
+  }
+
+  /* ---------- combat ---------- */
+  function npcDamageZombie(npc, z, dmg, fx, fz, knock, kind) {
+    if (!z.alive) return false;
+    z.hp -= dmg; z.flash = 1;
+    z.stagger = Math.max(z.stagger, z.kind === "brute" ? 0.14 : 0.32);
+    applyZombieKnock(z, fx, fz, knock);
+    syncZombieBar(z);
+    spawnChips(z.x, 1.3, z.z, 6);
+    if (z.hp <= 0) {
+      finishZombieKill(z, true); /* no player kill credit; quest counts */
+      if (kind === "melee") npc.meleeXP += 12 + zombieKillBonus(z);
+      else npc.shootXP += 12 + zombieKillBonus(z);
+      if (npcNearPlayer(npc, 30))
+        toast(npc.name + " downed a " + zombieName(z).toLowerCase() + "!");
+      tone(160, 45, 0.35, "square", 0.08);
+      return true;
+    }
+    if (kind === "melee") npc.meleeXP += 2; else npc.shootXP += 2;
+    return false;
+  }
+  function npcChooseWeapon(npc, target, dist, threatCount) {
+    var hasShells = npc.shellMag > 0 || npcAmmoCount(npc, "shells") > 0;
+    var hasRounds = npc.mag > 0 || npcAmmoCount(npc, "pistolAmmo") > 0;
+    var hasArrows = npcAmmoCount(npc, "arrows") > 0;
+    var ranged = [];
+    if (npc.hasShotgun && hasShells) ranged.push("shotgun");
+    if (npc.hasPistol && hasRounds) ranged.push("pistol");
+    if (npc.hasBow && hasArrows) ranged.push("bow");
+    if (!ranged.length) return "axe";
+    /* conserve ammo: a single ordinary zombie in reach gets the
+       axe; crowds, specials and distance earn the ranged weapon */
+    var wantRanged = threatCount >= 2 || target.kind !== "normal" ||
+      dist > (npc.followerOf ? 6.5 : 8);
+    if (!wantRanged) return "axe";
+    if (target.kind === "brute" || threatCount >= 3) {
+      if (ranged.indexOf("shotgun") >= 0) return "shotgun";
+      if (ranged.indexOf("pistol") >= 0) return "pistol";
+      return "bow";
+    }
+    /* single target at range: silent bow first, then pistol */
+    if (ranged.indexOf("bow") >= 0) return "bow";
+    if (ranged.indexOf("pistol") >= 0) return "pistol";
+    return "shotgun";
+  }
+  function npcReload(npc, weapon) {
+    if (weapon === "pistol" && npc.mag <= 0) {
+      var take = Math.min(6, npcAmmoCount(npc, "pistolAmmo"));
+      if (take > 0) {
+        removeFromSlots(npc.slots, "pistolAmmo", take);
+        npc.mag = take; npc.reloadT = 1.5;
+        return true;
+      }
+    }
+    if (weapon === "shotgun" && npc.shellMag <= 0) {
+      var take2 = Math.min(4, npcAmmoCount(npc, "shells"));
+      if (take2 > 0) {
+        removeFromSlots(npc.slots, "shells", take2);
+        npc.shellMag = take2; npc.reloadT = 1.9;
+        return true;
+      }
+    }
+    return false;
+  }
+  function npcFireRanged(npc, z, weapon, dist) {
+    var lv = skillLevel(npc.shootXP);
+    var fx = (z.x - npc.x) / Math.max(0.001, dist);
+    var fz = (z.z - npc.z) / Math.max(0.001, dist);
+    var muzzleY = 1.45;
+    if (weapon === "pistol") {
+      npc.mag--;
+      npc.atkCd = 0.95;
+      noiseBurst(0.18, 0.4, 2400);
+      tone(900, 300, 0.09, "square", 0.1);
+      attractZombiesAt(npc.x, npc.z, 30, 7, z, true);
+      var hitP = Math.min(0.95, 0.76 + lv * 0.025 - dist * 0.008);
+      if (Math.random() < hitP) {
+        spawnTracer(npc.x + fx * 0.5, muzzleY, npc.z + fz * 0.5,
+          z.x, 1.3, z.z);
+        npcDamageZombie(npc, z, 34 + lv * 2, fx, fz, 1.6, "shoot");
+      } else spawnTracer(npc.x + fx * 0.5, muzzleY, npc.z + fz * 0.5,
+        z.x + (Math.random() - 0.5) * 2.4, 1.2,
+        z.z + (Math.random() - 0.5) * 2.4);
+    } else if (weapon === "shotgun") {
+      npc.shellMag--;
+      npc.atkCd = 1.7;
+      noiseBurst(0.42, 0.65, 1500);
+      tone(110, 34, 0.34, "square", 0.16);
+      attractZombiesAt(npc.x, npc.z, 52, 9, z, true);
+      var pellets = 6, dmg = 0;
+      for (var i = 0; i < pellets; i++) {
+        var hitS = Math.min(0.92, 0.72 + lv * 0.02 - dist * 0.045);
+        if (Math.random() < hitS) dmg += 13;
+      }
+      spawnTracer(npc.x + fx * 0.6, muzzleY, npc.z + fz * 0.6,
+        z.x, 1.25, z.z);
+      if (dmg > 0)
+        npcDamageZombie(npc, z, dmg, fx, fz, 3.2, "shoot");
+    } else if (weapon === "bow") {
+      if (npc.accessory === "quiver" && npc.quiverArrows > 0)
+        npc.quiverArrows--;
+      else removeFromSlots(npc.slots, "arrows", 1);
+      npc.atkCd = 1.45;
+      tone(700, 420, 0.08, "sine", 0.05);
+      var hitB = Math.min(0.95, 0.8 + lv * 0.025 - dist * 0.006);
+      if (Math.random() < hitB) {
+        spawnTracer(npc.x + fx * 0.5, muzzleY, npc.z + fz * 0.5,
+          z.x, 1.35, z.z);
+        npcDamageZombie(npc, z, 46 + lv * 3, fx, fz, 1.2, "shoot");
+      } else spawnTracer(npc.x + fx * 0.5, muzzleY, npc.z + fz * 0.5,
+        z.x + (Math.random() - 0.5) * 2, 1.2,
+        z.z + (Math.random() - 0.5) * 2);
+    }
+  }
+  /* returns true while the NPC is busy fighting */
+  function npcCombat(npc, dt) {
+    var owner = npcOwnerPos(npc);
+    var follower = !!npc.followerOf && owner && !owner.dead;
+    var best = null, bestScore = 1e9, threatCount = 0;
+    zombies.forEach(function (z) {
+      if (!z.alive) return;
+      var dNpc = Math.hypot(z.x - npc.x, z.z - npc.z);
+      if (dNpc < 9) threatCount++;
+      var engage = follower
+        ? (Math.hypot(z.x - owner.x, z.z - owner.z) < 16 || dNpc < 12)
+        : dNpc < 10.5;
+      if (!engage) return;
+      if (separatedByClosedDoor(npc.x, npc.z, z.x, z.z)) return;
+      var score = follower
+        ? Math.hypot(z.x - owner.x, z.z - owner.z) + dNpc * 0.4
+        : dNpc;
+      if (score < bestScore) { bestScore = score; best = z; }
+    });
+    if (!best) return false;
+    /* leash: a follower never abandons you for a far zombie */
+    if (follower && Math.hypot(npc.x - owner.x, npc.z - owner.z) > 26)
+      return false;
+    var dist = Math.hypot(best.x - npc.x, best.z - npc.z);
+    /* a hurt roamer runs instead of trading hits */
+    if (!follower && npc.hp < 30 && dist < 8) {
+      var ax = npc.x - best.x, az = npc.z - best.z;
+      var ad = Math.max(0.001, Math.hypot(ax, az));
+      npcMoveToward(npc, npc.x + ax / ad * 6, npc.z + az / ad * 6,
+        4.7, dt);
+      npc.weapon = "axe";
+      return true;
+    }
+    var weapon = npcChooseWeapon(npc, best, dist, threatCount);
+    npc.weapon = weapon;
+    npc.angle = angleLerp(npc.angle,
+      Math.atan2(best.x - npc.x, best.z - npc.z), Math.min(1, dt * 9));
+    if (weapon === "axe") {
+      if (dist > 1.55)
+        npcMoveToward(npc, best.x, best.z,
+          follower ? 5.6 : 4.6, dt);
+      else {
+        npc.speedNow = 0;
+        if (npc.atkCd <= 0) {
+          npc.atkCd = 0.78;
+          npc.swingT = 0;
+          var lv = skillLevel(npc.meleeXP);
+          npcDamageZombie(npc, best, 25 + (lv - 1) * 4,
+            (best.x - npc.x) / Math.max(0.001, dist),
+            (best.z - npc.z) / Math.max(0.001, dist), 2.3, "melee");
+          tone(300, 140, 0.08, "square", 0.05);
+        }
+      }
+      return true;
+    }
+    var range = weapon === "shotgun" ? 10.5 : weapon === "bow" ? 18 : 16;
+    if (dist < 4.2) {
+      /* keep firing distance */
+      var bx = npc.x - best.x, bz = npc.z - best.z;
+      var bd = Math.max(0.001, Math.hypot(bx, bz));
+      npcMoveToward(npc, npc.x + bx / bd * 5, npc.z + bz / bd * 5,
+        4.2, dt);
+      npc.angle = angleLerp(npc.angle,
+        Math.atan2(best.x - npc.x, best.z - npc.z), Math.min(1, dt * 9));
+    } else if (dist > range - 1) {
+      npcMoveToward(npc, best.x, best.z, 5.2, dt);
+    } else npc.speedNow = 0;
+    if (npc.reloadT > 0) return true;
+    if ((weapon === "pistol" && npc.mag <= 0) ||
+        (weapon === "shotgun" && npc.shellMag <= 0)) {
+      if (!npcReload(npc, weapon)) npc.weapon = "axe";
+      return true;
+    }
+    if (npc.atkCd <= 0 && dist <= range &&
+        !separatedByClosedDoor(npc.x, npc.z, best.x, best.z)) {
+      npc.swingT = 0;
+      npcFireRanged(npc, best, weapon, dist);
+    }
+    return true;
+  }
+
+  /* ---------- damage / downed / revive ---------- */
+  function damageNPC(npc, dmg) {
+    if (npc.state === "downed") return;
+    var mul = npc.armor === "paddedArmor" ? 0.75 : 1;
+    npc.hp = Math.max(0, npc.hp - dmg * mul);
+    npc.flashT = 1;
+    npcSyncBar(npc);
+    if (npc.hp <= 0) npcGoDown(npc);
+    else if (npc.hp < 35 && npcNearPlayer(npc, 30) &&
+        elapsed - (npc.hurtToastAt || -99) > 12) {
+      npc.hurtToastAt = elapsed;
+      toast(npc.name + " is hurt bad (" + Math.round(npc.hp) +
+        " HP) — cover them!");
+    }
+  }
+  function npcExitVehicle(npc, quiet) {
+    var car = npc.car || npc.rideCar;
+    if (npc.car && npc.car.npcDriver === npc) npc.car.npcDriver = null;
+    npc.car = null; npc.rideCar = null; npc.rideSeat = null;
+    npc.drivePhase = null; npc.driveWaypoints = [];
+    if (car) {
+      car.speed = 0;
+      var spots = [[0.2, -2.1], [0.2, 2.1], [-3.2, 0], [3.2, 0],
+                   [0.2, -2.9], [0.2, 2.9]];
+      for (var i = 0; i < spots.length; i++) {
+        var p = carLocal(car, spots[i][0], spots[i][1]);
+        if (!isBlocked(p.x, p.z, 0.38, car)) {
+          npc.x = p.x; npc.z = p.z; break;
+        }
+      }
+      npc.angle = car.angle;
+    }
+    if (npc.state !== "downed")
+      npc.state = npc.followerOf ? "follow" : "roam";
+    npc.waypoints = [];
+    npc.dwell = 3;
+    npcSyncGearVisual(npc);
+    if (!quiet) saveGameSoon();
+  }
+  function npcGoDown(npc) {
+    npcExitVehicle(npc, true);
+    npc.state = "downed";
+    npc.hp = 0;
+    npc.downedT = NPC_DOWNED_SECONDS;
+    npc.speedNow = 0;
+    npc.weapon = "axe";
+    npcSyncBar(npc);
+    npcSyncBubble(npc);
+    npcSyncGearVisual(npc);
+    tone(300, 90, 0.4, "sawtooth", 0.09);
+    toast(npc.name + " is DOWN! Revive with " + NPC_REVIVE_BANDAGES +
+      " bandages — red marker on the minimap. " +
+      "(They'll crawl back up on their own in 3 minutes.)");
+    if (COOP && COOP.mode === "host")
+      coopBroadcast({ t: "toast",
+        msg: npc.name + " is DOWN! Revive with " +
+          NPC_REVIVE_BANDAGES + " bandages!" });
+    updateObjectivePill();
+    saveGame();
+  }
+  function reviveNPC(npc, pid) {
+    if (npc.state !== "downed") return false;
+    npc.state = npc.followerOf ? "follow" : "roam";
+    npc.hp = 45;
+    npc.downedT = 0;
+    npc.hunger = Math.max(npc.hunger, 40);
+    npc.wantsFood = false;
+    npc.waypoints = [];
+    npc.dwell = 4;
+    npcSyncBar(npc);
+    npcSyncBubble(npc);
+    npcSyncGearVisual(npc);
+    tone(540, 810, 0.16, "sine", 0.07);
+    tone(810, 1080, 0.18, "sine", 0.06, 0.14);
+    toast(npc.name + " is back on their feet — \"Thanks. I owe you.\"");
+    if (COOP && COOP.mode === "host")
+      coopBroadcast({ t: "toast",
+        msg: npc.name + " was revived — back on their feet!" });
+    addFriendship(npc, pid, 30, "revive");
+    updateObjectivePill();
+    saveGame();
+    return true;
+  }
+  function reviveNPCAction(npc) {
+    ensureAudio();
+    if (!npc || npc.state !== "downed" || G.dead || drivingCar)
+      return false;
+    if (G.bandages < NPC_REVIVE_BANDAGES) {
+      toast(npc.name + " needs " + NPC_REVIVE_BANDAGES +
+        " bandages to revive — you have ×" + G.bandages +
+        ". Clinic, dressers and trunks hold them");
+      tone(240, 190, 0.1, "square", 0.05);
+      return false;
+    }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "npc", act: "revive", id: npc.id });
+      return true; /* ack consumes the bandages */
+    }
+    G.bandages -= NPC_REVIVE_BANDAGES;
+    reviveNPC(npc, "local");
+    updateHUD();
+    return true;
+  }
+
+  /* ---------- food requests + material rewards ---------- */
+  function npcFoodReward() {
+    /* random material — never weapons, armor or accessories */
+    var table = [
+      ["logs", 2, 4, 22], ["planks", 3, 6, 24], ["metal", 1, 3, 20],
+      ["cloth", 1, 1, 12], ["leather", 1, 1, 8], ["hide", 1, 2, 9],
+      ["springs", 1, 1, 5]
+    ];
+    var total = 0;
+    table.forEach(function (r) { total += r[3]; });
+    var roll = Math.random() * total;
+    for (var i = 0; i < table.length; i++) {
+      roll -= table[i][3];
+      if (roll <= 0) {
+        var qty = table[i][1] +
+          Math.floor(Math.random() * (table[i][2] - table[i][1] + 1));
+        return { id: table[i][0], qty: qty };
+      }
+    }
+    return { id: "planks", qty: 3 };
+  }
+  /* host/solo side: applies hunger + friendship, returns reward
+     (null for a follower — companions don't pay for dinner) */
+  function npcReceiveFood(npc, pid) {
+    var wasRequest = npc.wantsFood && !npc.followerOf;
+    npc.hunger = 100;
+    npc.wantsFood = false;
+    npc.requestCd = 260 + Math.random() * 120;
+    npcSyncBubble(npc);
+    addFriendship(npc, pid, wasRequest ? 18 : 6, "food");
+    saveGameSoon();
+    return wasRequest ? npcFoodReward() : null;
+  }
+  function giveFoodToNPC(npc) {
+    ensureAudio();
+    if (!npc || G.dead || drivingCar) return;
+    var kind = G.cookedFood > 0 ? "cookedFood"
+      : G.food > 0 ? "food" : null;
+    if (!kind) {
+      toast(G.rawFood > 0
+        ? npc.name + " won't eat raw meat — cook it at a campfire first"
+        : "No food to give " + npc.name + " — search fridges and crates");
+      return;
+    }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "npc", act: "food", id: npc.id, kind: kind });
+      return; /* ack consumes + grants the reward */
+    }
+    G[kind]--;
+    var reward = npcReceiveFood(npc, "local");
+    var note = "";
+    if (reward) {
+      var gain = addItemOrDrop(reward.id, reward.qty);
+      note = " " + npc.name + " gives you " +
+        itemDef(reward.id).name.toLowerCase() + " ×" + reward.qty + "." +
+        (gain.note ? " Bag full — " + gain.note + "." : "");
+    }
+    tone(480, 720, 0.14, "sine", 0.07);
+    toast(npc.name + " eats gratefully." + note);
+    updateHUD();
+    if (dialogueOpen && dialogueTarget &&
+        dialogueTarget.type === "npc" && dialogueTarget.npc === npc)
+      renderNPCDialogue();
+  }
+
+  /* ---------- recruit / part ways / Biscuit switch ---------- */
+  function dogGoToCamp() {
+    DOG.mode = campfires.length ? "camp" : "hidden";
+    if (DOG.mode === "hidden" && DOG.group) DOG.group.visible = false;
+  }
+  function recruitNPC(npc, pid) {
+    if (npc.state === "downed") return false;
+    if (npcFriendLevel(npc, pid) < 3) return false;
+    if (npc.followerOf && npc.followerOf !== pid) return false;
+    /* one follower total: the previous human returns to roaming,
+       keeping inventory, levels, gear and friendship */
+    NPCS.forEach(function (o) {
+      if (o !== npc && o.followerOf === pid) {
+        o.followerOf = null;
+        o.wait = false;
+        if (o.state === "follow" || o.state === "ride")
+          npcExitVehicle(o, true);
+        o.state = "roam";
+        o.waypoints = [];
+        o.dwell = 5;
+        npcSyncBar(o);
+      }
+    });
+    if (npc.car) npcExitVehicle(npc, true);
+    npc.followerOf = pid;
+    npc.wait = false;
+    npc.state = "follow";
+    npc.waypoints = [];
+    npcSyncBar(npc);
+    npcSyncGearVisual(npc);
+    if (pid === "local") {
+      FOLLOWER = npc.id;
+      dogGoToCamp();
+      toast(npc.name + " is following you now. Biscuit " +
+        (DOG.mode === "camp"
+          ? "waits by your campfire — talk to him to switch back."
+          : "will wait by the next campfire you place — talk to him there to switch back."));
+    } else if (COOP && COOP.mode === "host") {
+      var gname = COOP.guests[pid] ? COOP.guests[pid].name : "A survivor";
+      toast(npc.name + " is following " + gname + " now");
+      coopBroadcast({ t: "toast",
+        msg: npc.name + " is following " + gname + " now" });
+    }
+    tone(660, 880, 0.14, "sine", 0.07);
+    saveGame();
+    return true;
+  }
+  function partWaysNPC(npc, pid) {
+    if (npc.followerOf !== pid) return false;
+    npc.followerOf = null;
+    npc.wait = false;
+    if (npc.rideCar) npcExitVehicle(npc, true);
+    npc.state = "roam";
+    npc.waypoints = [];
+    npc.dwell = 5;
+    npcSyncBar(npc);
+    npcSyncGearVisual(npc);
+    if (pid === "local" && FOLLOWER === npc.id) {
+      FOLLOWER = null;
+      toast(npc.name + " returns to roaming — gear, levels and " +
+        "friendship kept. Talk to Biscuit at camp to bring him back, " +
+        "or find " + npc.name + " and ask again.");
+    } else {
+      toast(npc.name + " returns to roaming");
+      if (COOP && COOP.mode === "host")
+        coopBroadcast({ t: "toast",
+          msg: npc.name + " returns to roaming" });
+    }
+    saveGame();
+    return true;
+  }
+  function switchToBiscuit() {
+    NPCS.forEach(function (o) {
+      if (o.followerOf === "local") {
+        o.followerOf = null;
+        o.wait = false;
+        if (o.rideCar) npcExitVehicle(o, true);
+        o.state = "roam";
+        o.waypoints = [];
+        o.dwell = 5;
+        npcSyncBar(o);
+        toast(o.name + " heads back to roaming — gear, levels and " +
+          "friendship kept. Find them and talk to re-recruit.");
+      }
+    });
+    FOLLOWER = "dog";
+    DOG.mode = "follow";
+    if (DOG.group) DOG.group.visible = true;
+    DOG.x = P.x + 0.9; DOG.z = P.z + 0.6;
+    resolveOverlap(DOG, 0.3);
+    DOG.wag = 2.6;
+    dogHearts(6);
+    toast("Biscuit is your companion again. Good boy.");
+    tone(660, 880, 0.14, "sine", 0.07);
+    saveGame();
+    updateHUD();
+  }
+
+  /* ---------- dialogue (shared panel with Mara) ---------- */
+  var closeDialogue = closeMaraDialogue;
+  function setDialogueHeader(name, sub, drawPortrait) {
+    var nameEl = document.getElementById("dlgName");
+    if (nameEl) nameEl.innerHTML = name + "<small>" + sub + "</small>";
+    var c = document.getElementById("dlgPortrait");
+    if (c && drawPortrait) drawPortrait(c.getContext("2d"), c.width, c.height);
+    var dlg = document.getElementById("dialogue");
+    if (dlg) dlg.setAttribute("aria-label", "Talking with " + name);
+  }
+  function drawNPCPortrait(npc) {
+    return function (g, w, h) {
+      var def = npc.def;
+      function hex(n) {
+        return "#" + ("000000" + n.toString(16)).slice(-6);
+      }
+      g.fillStyle = "#8aa87a"; g.fillRect(0, 0, w, h);
+      g.fillStyle = "#6d8f5c"; g.fillRect(0, h * 0.74, w, h * 0.26);
+      g.fillStyle = "#d8c3a5"; g.fillRect(w * 0.66, h * 0.34, w * 0.3, h * 0.4);
+      g.fillStyle = "#6b4a3a";
+      g.beginPath(); g.moveTo(w * 0.63, h * 0.36); g.lineTo(w * 0.81, h * 0.2);
+      g.lineTo(w * 0.99, h * 0.36); g.closePath(); g.fill();
+      /* torso */
+      g.fillStyle = hex(def.jacket);
+      g.beginPath(); g.moveTo(w * 0.12, h); g.lineTo(w * 0.19, h * 0.66);
+      g.lineTo(w * 0.63, h * 0.66); g.lineTo(w * 0.71, h);
+      g.closePath(); g.fill();
+      g.fillStyle = def.accent;
+      g.fillRect(w * 0.385, h * 0.68, w * 0.05, h * 0.32);
+      /* face */
+      g.fillStyle = hex(def.skin);
+      g.beginPath(); g.arc(w * 0.41, h * 0.44, w * 0.19, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = hex(def.hair);
+      if (def.hairStyle === "bob") {
+        g.beginPath(); g.arc(w * 0.41, h * 0.4, w * 0.21, Math.PI, Math.PI * 2);
+        g.fill();
+        g.fillRect(w * 0.19, h * 0.38, w * 0.07, h * 0.22);
+        g.fillRect(w * 0.56, h * 0.38, w * 0.07, h * 0.22);
+        if (def.hat) {
+          g.fillStyle = hex(def.hat);
+          g.beginPath();
+          g.arc(w * 0.41, h * 0.34, w * 0.2, Math.PI, Math.PI * 2); g.fill();
+          g.fillRect(w * 0.58, h * 0.3, w * 0.2, h * 0.035);
+        }
+      } else if (def.hairStyle === "ponytail") {
+        g.beginPath(); g.arc(w * 0.41, h * 0.38, w * 0.2, Math.PI, Math.PI * 2);
+        g.fill();
+        g.beginPath();
+        g.ellipse(w * 0.63, h * 0.52, w * 0.07, h * 0.2, 0.25, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = def.accent;
+        g.beginPath(); g.arc(w * 0.57, h * 0.34, w * 0.045, 0, Math.PI * 2);
+        g.fill();
+      } else {
+        g.beginPath();
+        g.ellipse(w * 0.41, h * 0.56, w * 0.15, h * 0.13, 0, 0, Math.PI * 2);
+        g.fill(); /* beard */
+        if (def.hat) {
+          g.fillStyle = hex(def.hat);
+          g.beginPath();
+          g.ellipse(w * 0.41, h * 0.3, w * 0.23, h * 0.07, 0, 0, Math.PI * 2);
+          g.fill();
+          g.fillRect(w * 0.2, h * 0.3, w * 0.42, h * 0.03);
+        }
+      }
+      g.fillStyle = "#2b2118";
+      g.beginPath(); g.arc(w * 0.345, h * 0.45, 3.4, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(w * 0.475, h * 0.45, 3.4, 0, Math.PI * 2); g.fill();
+      if (def.hairStyle !== "beard") {
+        g.strokeStyle = "#8a4a3a"; g.lineWidth = 3.4; g.lineCap = "round";
+        g.beginPath();
+        g.arc(w * 0.41, h * 0.5, w * 0.07, 0.25, Math.PI - 0.25); g.stroke();
+      }
+    };
+  }
+  function drawDogPortrait(g, w, h) {
+    g.fillStyle = "#7fae6a"; g.fillRect(0, 0, w, h);
+    g.fillStyle = "#5d8f44"; g.fillRect(0, h * 0.76, w, h * 0.24);
+    /* campfire glow */
+    g.fillStyle = "#f28c28";
+    g.beginPath(); g.ellipse(w * 0.8, h * 0.82, w * 0.12, h * 0.1, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#ffd166";
+    g.beginPath(); g.ellipse(w * 0.8, h * 0.84, w * 0.07, h * 0.06, 0, 0, Math.PI * 2);
+    g.fill();
+    /* Biscuit: golden head, floppy ears, happy tongue */
+    g.fillStyle = "#b87a3e";
+    g.beginPath(); g.ellipse(w * 0.2, h * 0.42, w * 0.11, h * 0.24, 0.3, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath(); g.ellipse(w * 0.62, h * 0.42, w * 0.11, h * 0.24, -0.3, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#d9a05e";
+    g.beginPath(); g.arc(w * 0.41, h * 0.46, w * 0.24, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#e8c088";
+    g.beginPath(); g.ellipse(w * 0.41, h * 0.6, w * 0.14, h * 0.1, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#2b2118";
+    g.beginPath(); g.ellipse(w * 0.41, h * 0.55, w * 0.055, h * 0.04, 0, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath(); g.arc(w * 0.32, h * 0.42, 4, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(w * 0.5, h * 0.42, 4, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#e87aa1";
+    g.beginPath(); g.ellipse(w * 0.41, h * 0.72, w * 0.06, h * 0.07, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#c33d2a";
+    g.fillRect(w * 0.24, h * 0.78, w * 0.34, h * 0.05);
+  }
+  function npcDialogueChoices(npc, choices) {
+    var pid = npcPlatePid();
+    var lv = npcFriendLevel(npc, pid);
+    var guest = COOP && COOP.mode === "guest";
+    var foodHave = G.food + G.cookedFood;
+    if (npc.wantsFood || (npc.followerOf === pid && npc.hunger < 55)) {
+      choices.push({
+        label: "Give food (have ×" + foodHave + ")" +
+          (npc.followerOf === pid ? "" : " — they'll trade a material"),
+        primary: true, disabled: foodHave <= 0,
+        fn: function () { giveFoodToNPC(npc); }
+      });
+    }
+    if (npc.followerOf === pid) {
+      if (lv >= 5) choices.push({
+        label: "Manage gear / inventory",
+        primary: !npc.wantsFood,
+        fn: function () {
+          closeDialogue();
+          openInvPanel("npc", npc);
+        }
+      });
+      choices.push({
+        label: npc.wait ? "Follow me" : "Wait here",
+        fn: function () {
+          if (guest) coopSend({ t: "npc", act: "wait", id: npc.id });
+          else {
+            npc.wait = !npc.wait;
+            toast(npc.wait ? npc.name + " will wait here."
+              : npc.name + " falls in behind you.");
+            saveGameSoon();
+          }
+          renderNPCDialogue();
+        }
+      });
+      choices.push({
+        label: "Part ways (roam free, keep gear)",
+        fn: function () {
+          if (guest) {
+            coopSend({ t: "npc", act: "part", id: npc.id });
+            closeDialogue();
+          } else {
+            partWaysNPC(npc, "local");
+            renderNPCDialogue();
+          }
+        }
+      });
+    } else if (!npc.followerOf && lv >= 3) {
+      choices.push({
+        label: "Ask " + npc.name + " to follow you",
+        primary: !npc.wantsFood,
+        fn: function () {
+          if (guest) {
+            coopSend({ t: "npc", act: "recruit", id: npc.id });
+            closeDialogue();
+          } else {
+            if (recruitNPC(npc, "local")) renderNPCDialogue();
+          }
+        }
+      });
+    }
+    choices.push({
+      label: npc.followerOf === pid ? "Good to have you along"
+        : "Stay safe, " + npc.name,
+      primary: choices.length === 0,
+      fn: closeDialogue
+    });
+    return choices;
+  }
+  function renderNPCDialogue() {
+    if (!dialogueEl || !dialogueTarget ||
+        dialogueTarget.type !== "npc") return;
+    var npc = dialogueTarget.npc;
+    var pid = npcPlatePid();
+    var lv = npcFriendLevel(npc, pid);
+    setDialogueHeader(npc.name,
+      npc.def.role + " · Friendship Lv" + lv + " " + npcHearts(npc, pid),
+      drawNPCPortrait(npc));
+    var text;
+    if (!npc.met[pid]) {
+      text = npc.def.lines.greet;
+    } else if (npc.wantsFood && npc.followerOf !== pid) {
+      text = npc.def.lines.hungry;
+    } else if (npc.followerOf === pid) {
+      text = npc.hunger < 35
+        ? "I'm running on empty — feed me soon and I'll keep fighting. (No petting. That would be weird.)"
+        : npc.wait
+          ? "Waiting here, watching the street. Say the word and I'll fall in."
+          : "Right behind you. Zombies get the axe up close, " +
+            "ranged when it's a crowd or a special — ammo's precious. " +
+            (lv >= 5 ? "My pack's yours to manage, too."
+             : "Friendship Lv5 and you can manage my gear.");
+    } else if (npc.followerOf) {
+      var owner = npcOwnerPos(npc);
+      text = "I'm travelling with " +
+        (owner && owner.name !== "you" ? owner.name : "someone else") +
+        " right now. One companion at a time — that's the rule.";
+    } else if (lv >= 3) {
+      text = npc.def.lines.ambient[
+        npc.ambientIdx % npc.def.lines.ambient.length] +
+        " Say the word and I'll follow you — Lv3 friendship earns that.";
+    } else {
+      text = npc.def.lines.ambient[
+        npc.ambientIdx % npc.def.lines.ambient.length] +
+        " (Friendship Lv" + lv + "/5 — food, revives and chats build it. " +
+        "Lv3 recruit · Lv5 gear.)";
+    }
+    dlgTextEl.textContent = text;
+    dlgChoicesEl.innerHTML = "";
+    npcDialogueChoices(npc, []).forEach(function (ch) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = ch.label;
+      if (ch.primary) btn.className = "primary";
+      btn.disabled = !!ch.disabled;
+      bindAction(btn, ch.fn, { scroll: true });
+      dlgChoicesEl.appendChild(btn);
+    });
+  }
+  function openNPCDialogue(npc) {
+    ensureAudio();
+    if (G.dead || drivingCar || !npc || npc.state === "downed")
+      return false;
+    if (Math.hypot(npc.x - P.x, npc.z - P.z) > 4.4) {
+      toast(npc.name + " is too far to talk — walk up to them");
+      return false;
+    }
+    var pid = npcPlatePid();
+    var firstMet = !npc.met[pid];
+    npc.met[pid] = true;
+    npc.ambientIdx++;
+    P.angle = Math.atan2(npc.x - P.x, npc.z - P.z);
+    dialogueTarget = { type: "npc", npc: npc };
+    dialogueOpen = true;
+    dialogueEl.hidden = false;
+    guardMenuTap();
+    tone(520, 700, 0.1, "sine", 0.05);
+    /* talking builds friendship, on a cooldown so it can't be farmed */
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "npc", act: "talk", id: npc.id });
+    } else {
+      var now = typeof elapsed !== "undefined" ? elapsed : 0;
+      if (firstMet) addFriendship(npc, "local", 6, "met");
+      else if (now - (npc.talkCdBy.local || -999) > 90) {
+        npc.talkCdBy.local = now;
+        addFriendship(npc, "local", 4, "talk");
+      }
+      saveGameSoon();
+    }
+    renderNPCDialogue();
+    return true;
+  }
+  function renderDogDialogue() {
+    if (!dialogueEl) return;
+    setDialogueHeader("Biscuit",
+      "Lv" + dogLevel() + " · waiting by the campfire", drawDogPortrait);
+    dlgTextEl.textContent =
+      "Biscuit is sitting by the campfire, tail thumping the dirt. " +
+      "He's been a very good boy about the whole one-follower rule. " +
+      "Switch companion back to him? Your human follower returns to " +
+      "roaming, keeping their gear, levels and friendship.";
+    dlgChoicesEl.innerHTML = "";
+    [
+      { label: "Come with me, Biscuit", primary: true, fn: function () {
+          switchToBiscuit();
+          closeDialogue();
+        } },
+      { label: "Pet him (+10xp)", disabled: DOG.petCd > 0,
+        fn: function () { petDog(); renderDogDialogue(); } },
+      { label: "Feed him", disabled: DOG.hunger >= 90 || DOG.feedCd > 0 ||
+          (G.rawFood + G.cookedFood + G.food) <= 0,
+        fn: function () { feedDog(); renderDogDialogue(); } },
+      { label: "Stay here, good boy", fn: closeDialogue }
+    ].forEach(function (ch) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = ch.label;
+      if (ch.primary) btn.className = "primary";
+      btn.disabled = !!ch.disabled;
+      bindAction(btn, ch.fn, { scroll: true });
+      dlgChoicesEl.appendChild(btn);
+    });
+  }
+  function openDogDialogue() {
+    ensureAudio();
+    if (G.dead || drivingCar) return false;
+    if (Math.hypot(DOG.x - P.x, DOG.z - P.z) > 4.2) {
+      toast("Biscuit is too far — walk up to him");
+      return false;
+    }
+    P.angle = Math.atan2(DOG.x - P.x, DOG.z - P.z);
+    dialogueTarget = { type: "dog" };
+    dialogueOpen = true;
+    dialogueEl.hidden = false;
+    guardMenuTap();
+    tone(620, 880, 0.12, "sine", 0.05);
+    renderDogDialogue();
+    return true;
+  }
+
+  /* ---------- Lv5 gear management ---------- */
+  function npcGearSync(npc) {
+    npcSyncGearVisual(npc);
+    npcSyncBar(npc);
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "npcInv", id: npc.id, inv: {
+        slots: serializeSlots(npc.slots), bag: npc.bag,
+        armor: npc.armor, accessory: npc.accessory,
+        quiverArrows: npc.quiverArrows || 0,
+        accessoryDur: npc.accessoryDur || 0,
+        food: npc.food, rawFood: npc.rawFood,
+        cookedFood: npc.cookedFood, bandages: npc.bandages,
+        hasPistol: !!npc.hasPistol, mag: npc.mag || 0,
+        hasShotgun: !!npc.hasShotgun, shellMag: npc.shellMag || 0,
+        hasBow: !!npc.hasBow
+      } });
+    }
+    saveGameSoon();
+    updateHUD();
+  }
+  function npcGiveSlot(npc, index) {
+    var item = INV.slots[index];
+    if (!item) return false;
+    var added = addToSlots(npc.slots, item.id, item.qty, item);
+    if (added <= 0) {
+      toast(npc.name + "'s bag is full (" +
+        npc.slots.filter(function (s) { return !!s; }).length + "/" +
+        npcCapacity(npc) + ")");
+      tone(240, 190, 0.1, "square", 0.05);
+      return false;
+    }
+    item.qty -= added;
+    if (item.qty <= 0) INV.slots[index] = null;
+    syncCounts();
+    tone(480, 640, 0.08, "sine", 0.05);
+    toast(itemDef(item.id).name + " ×" + added + " given to " + npc.name +
+      (item.qty > 0 ? " — their bag is full, ×" + item.qty + " stays" : ""));
+    npcGearSync(npc);
+    return true;
+  }
+  function npcTakeSlot(npc, index) {
+    var item = npc.slots[index];
+    if (!item) return false;
+    var def = itemDef(item.id);
+    if (def.weapon) {
+      var wid = def.weapon;
+      npc.slots[index] = null;
+      if (wid === "pistol") {
+        if (G.hasPistol) { dropOverflow([{ id: "pistol", qty: 1 }]); }
+        else { G.hasPistol = true; equipWeapon("pistol"); }
+      } else if (twoHandedCarried()) {
+        dropOverflow([{ id: wid, qty: 1 }]);
+        toast("Hands full — the " + def.name.toLowerCase() +
+          " dropped in a gear box at your feet");
+      } else {
+        if (wid === "shotgun") G.hasShotgun = true; else G.hasBow = true;
+        equipWeapon(wid);
+      }
+      toast(def.name + " taken from " + npc.name);
+      npcGearSync(npc);
+      return true;
+    }
+    if (def.noSlot) {
+      if (item.id === "bandages") {
+        G.bandages += item.qty;
+        npc.slots[index] = null;
+        toast("Bandages ×" + item.qty + " taken from " + npc.name);
+      } else {
+        var gn = gainFoodOrDrop(item.id, item.qty);
+        npc.slots[index] = null;
+        toast(def.name + " ×" + item.qty + " taken from " + npc.name +
+          (gn.note ? " · Pack full — " + gn.note : ""));
+      }
+      npcGearSync(npc);
+      return true;
+    }
+    var gain = addItemOrDrop(item.id, item.qty, item);
+    npc.slots[index] = null;
+    tone(480, 640, 0.08, "sine", 0.05);
+    toast(def.name + " ×" + item.qty + " taken from " + npc.name +
+      (gain.note ? " · Bag full — " + gain.note : ""));
+    npcGearSync(npc);
+    return true;
+  }
+  function npcEquipAt(npc, index) {
+    var item = npc.slots[index];
+    if (!item) return false;
+    var def = itemDef(item.id);
+    if (!def.slot) { toast(def.name + " can't be equipped"); return false; }
+    var kind = def.slot, current = npc[kind];
+    if (kind === "bag") {
+      var used = npc.slots.filter(function (s) { return !!s; }).length;
+      var usedAfter = used - (current ? 0 : 1);
+      if (usedAfter > BASE_SLOTS + (def.bonus || 0)) {
+        toast(npc.name + " carries too much for the " +
+          def.name.toLowerCase() + " — take some gear first");
+        return false;
+      }
+    }
+    if (current === "quiver" && npc.quiverArrows > 0) {
+      toast("Unequip " + npc.name + "'s quiver first — it's holding " +
+        npc.quiverArrows + " arrows");
+      return false;
+    }
+    npc.slots[index] = null;
+    if (current) npc.slots[index] = makeItem(current, 1,
+      current === "snareTrap" ? { dur: npc.accessoryDur || 3 } : null);
+    npc[kind] = item.id;
+    if (kind === "accessory")
+      npc.accessoryDur = item.id === "snareTrap" ? (item.dur || 3) : 0;
+    if (kind === "bag") npcSetCapacity(npc);
+    if (item.id === "quiver") {
+      var loose = countInSlots(npc.slots, "arrows");
+      var move = Math.min(QUIVER_CAP - npc.quiverArrows, loose);
+      if (move > 0) {
+        removeFromSlots(npc.slots, "arrows", move);
+        npc.quiverArrows += move;
+      }
+    }
+    tone(620, 880, 0.1, "sine", 0.06);
+    toast(npc.name + " equips the " + def.name.toLowerCase());
+    npcGearSync(npc);
+    return true;
+  }
+  function npcUnequip(npc, kind) {
+    var current = npc[kind];
+    if (!current) return false;
+    var def = itemDef(current);
+    if (kind === "bag") {
+      var used = npc.slots.filter(function (s) { return !!s; }).length;
+      if (used >= BASE_SLOTS) {
+        toast("No room in " + npc.name + "'s base slots to take the bag off");
+        return false;
+      }
+      npc.bag = null;
+      npcSetCapacity(npc);
+      addToSlots(npc.slots, current, 1);
+    } else if (current === "quiver") {
+      var sim = cloneSlots(npc.slots);
+      var fits = addToSlots(sim, "quiver", 1) === 1 &&
+        addToSlots(sim, "arrows", npc.quiverArrows) === npc.quiverArrows;
+      if (!fits) {
+        toast(npc.name + "'s bag has no room for the quiver + arrows");
+        return false;
+      }
+      var arrows = npc.quiverArrows;
+      npc.accessory = null; npc.quiverArrows = 0;
+      addToSlots(npc.slots, "quiver", 1);
+      if (arrows > 0) addToSlots(npc.slots, "arrows", arrows);
+    } else {
+      var added = addToSlots(npc.slots, current, 1,
+        current === "snareTrap" ? { dur: npc.accessoryDur || 3 } : null);
+      if (!added) {
+        toast(npc.name + "'s bag is full");
+        return false;
+      }
+      npc[kind] = null;
+      if (kind === "accessory") npc.accessoryDur = 0;
+    }
+    tone(520, 380, 0.09, "sine", 0.05);
+    toast(npc.name + " unequips the " + def.name.toLowerCase());
+    npcGearSync(npc);
+    return true;
+  }
+  function npcGiveWeapon(npc, wid) {
+    var carried = wid === "shotgun" ? G.hasShotgun
+      : wid === "bow" ? G.hasBow : G.hasPistol;
+    if (!carried) return false;
+    var npcHas = wid === "shotgun" ? npc.hasShotgun
+      : wid === "bow" ? npc.hasBow : npc.hasPistol;
+    if (npcHas) {
+      toast(npc.name + " already has a " + itemDef(wid).name.toLowerCase());
+      return false;
+    }
+    if (wid !== "pistol" && (npc.hasShotgun || npc.hasBow)) {
+      toast(npc.name + " already carries a two-handed weapon — " +
+        "take it first");
+      return false;
+    }
+    if (wid === "shotgun") {
+      npc.hasShotgun = true; npc.shellMag = G.shellMag;
+      G.hasShotgun = false; G.shellMag = 0;
+    } else if (wid === "bow") {
+      npc.hasBow = true; G.hasBow = false; cancelDraw();
+    } else {
+      npc.hasPistol = true; npc.mag = G.mag;
+      G.hasPistol = false; G.mag = 0;
+    }
+    if (equippedWeapon === wid) setWeapon("axe");
+    syncWeaponVisual();
+    toast(itemDef(wid).name + " given to " + npc.name +
+      " — they'll favour it over the axe when ammo allows");
+    npcGearSync(npc);
+    return true;
+  }
+  function npcTakeWeapon(npc, wid) {
+    var npcHas = wid === "shotgun" ? npc.hasShotgun
+      : wid === "bow" ? npc.hasBow : npc.hasPistol;
+    if (!npcHas) return false;
+    if (wid === "shotgun") {
+      npc.hasShotgun = false;
+      if (twoHandedCarried()) {
+        dropOverflow([{ id: "shotgun", qty: 1 }]);
+        toast("Hands full — the shotgun dropped in a gear box at your feet");
+      } else {
+        G.hasShotgun = true; G.shellMag = npc.shellMag;
+        equipWeapon("shotgun");
+      }
+      npc.shellMag = 0;
+    } else if (wid === "bow") {
+      npc.hasBow = false;
+      if (twoHandedCarried()) {
+        dropOverflow([{ id: "bow", qty: 1 }]);
+        toast("Hands full — the bow dropped in a gear box at your feet");
+      } else {
+        G.hasBow = true;
+        equipWeapon("bow");
+      }
+    } else {
+      npc.hasPistol = false;
+      if (G.hasPistol) {
+        dropOverflow([{ id: "pistol", qty: 1 }]);
+        toast("You already carry a pistol — theirs dropped in a gear box");
+      } else {
+        G.hasPistol = true; G.mag = npc.mag;
+        equipWeapon("pistol");
+      }
+      npc.mag = 0;
+    }
+    if (npc.weapon === wid) npc.weapon = "axe";
+    toast(itemDef(wid).name + " taken from " + npc.name);
+    npcGearSync(npc);
+    return true;
+  }
+  function renderNPCInvPanel(npc) {
+    var pid = npcPlatePid();
+    var lv = npcFriendLevel(npc, pid);
+    invTitleEl.textContent = npc.name + " — gear · Friendship Lv" + lv +
+      " " + npcHearts(npc, pid);
+    invSubEl.textContent = "HP " + Math.round(npc.hp) + "/" + npc.maxHp +
+      " · Hunger " + Math.round(npc.hunger) +
+      " · Food " + npcFoodTotal(npc) + " · Bandages ×" + npc.bandages +
+      (npc.hasPistol ? " · Pistol " + npc.mag + "/6" : "") +
+      (npc.hasShotgun ? " · Shotgun " + npc.shellMag + "/4" : "") +
+      (npc.hasBow ? " · Bow" : "") +
+      (npc.accessory === "quiver"
+        ? " · Quiver " + npc.quiverArrows + "/" + QUIVER_CAP : "") +
+      " · Melee Lv" + skillLevel(npc.meleeXP) +
+      " · Shoot Lv" + skillLevel(npc.shootXP);
+    invBodyEl.innerHTML = "";
+    invActionsEl.innerHTML = "";
+    invFooterEl.innerHTML = "";
+    invInfoEl.textContent = "";
+    /* NPC equipped */
+    var eqLabel = document.createElement("div");
+    eqLabel.className = "invSectionLabel";
+    eqLabel.textContent = npc.name + " equipped — tap to unequip";
+    invBodyEl.appendChild(eqLabel);
+    var eqRow = document.createElement("div");
+    eqRow.className = "equipRow";
+    [["bag", "BAG"], ["armor", "ARMOR"], ["accessory", "ACCESSORY"]]
+      .forEach(function (pair) {
+        var kind = pair[0], id = npc[kind];
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "invSlot equip" + (id ? " filled" : " empty");
+        btn.innerHTML = pair[1] + "<small>" +
+          (id ? itemDef(id).name +
+            (kind === "bag" ? " · " + npcCapacity(npc) + " slots"
+             : id === "quiver" ? " · " + npc.quiverArrows + "/" + QUIVER_CAP
+             : "") : "empty") + "</small>";
+        if (id) bindAction(btn, function () {
+          npcUnequip(npc, kind);
+          renderInvPanel(true);
+        }, { scroll: true });
+        else btn.disabled = true;
+        eqRow.appendChild(btn);
+      });
+    invBodyEl.appendChild(eqRow);
+    /* NPC bag: tap to take, equippables offer Equip via selection */
+    var npcLabel = document.createElement("div");
+    npcLabel.className = "invSectionLabel";
+    npcLabel.textContent = npc.name + "'s bag " +
+      npc.slots.filter(function (s) { return !!s; }).length + "/" +
+      npcCapacity(npc) + " — tap an item to take it";
+    invBodyEl.appendChild(npcLabel);
+    var npcGrid = document.createElement("div");
+    npcGrid.className = "invGrid";
+    npc.slots.forEach(function (item, i) {
+      var sel = invUI.sel && invUI.sel.type === "npcSlot" &&
+        invUI.sel.index === i;
+      npcGrid.appendChild(slotButton(item, sel ? "sel" : "", function () {
+        if (item && itemDef(item.id).slot && !sel) {
+          invUI.sel = { type: "npcSlot", index: i };
+          renderInvPanel(true);
+        } else {
+          invUI.sel = null;
+          npcTakeSlot(npc, i);
+          renderInvPanel(true);
+        }
+      }));
+    });
+    invBodyEl.appendChild(npcGrid);
+    if (invUI.sel && invUI.sel.type === "npcSlot" &&
+        npc.slots[invUI.sel.index]) {
+      var selItem = npc.slots[invUI.sel.index];
+      invInfoEl.textContent = itemInfoText(selItem);
+      invActionsEl.appendChild(actionButton(
+        "Equip on " + npc.name, function () {
+          if (npcEquipAt(npc, invUI.sel.index)) invUI.sel = null;
+          renderInvPanel(true);
+        }, "primary"));
+      invActionsEl.appendChild(actionButton(
+        "Take to my bag", function () {
+          var idx = invUI.sel.index;
+          invUI.sel = null;
+          npcTakeSlot(npc, idx);
+          renderInvPanel(true);
+        }));
+    }
+    /* your bag: tap to give */
+    var bagLabel = document.createElement("div");
+    bagLabel.className = "invSectionLabel";
+    bagLabel.textContent = "Your bag " + usedSlots() + "/" +
+      invCapacity() + " — tap an item to give it";
+    invBodyEl.appendChild(bagLabel);
+    var grid = document.createElement("div");
+    grid.className = "invGrid";
+    INV.slots.forEach(function (item, i) {
+      grid.appendChild(slotButton(item, "", function () {
+        npcGiveSlot(npc, i);
+        renderInvPanel(true);
+      }));
+    });
+    invBodyEl.appendChild(grid);
+    invInfoEl.textContent = invInfoEl.textContent ||
+      (npc.name + " favours ranged weapons with ammo (bow included), " +
+       "conserves ammo against a single zombie, and defaults to the axe. " +
+       "They never loot while following you.");
+    /* consumables + weapons */
+    if (G.food + G.cookedFood > 0)
+      invActionsEl.appendChild(actionButton(
+        "Give 1 food (have ×" + (G.food + G.cookedFood) + ")", function () {
+          if (G.cookedFood > 0) { G.cookedFood--; npc.cookedFood++; }
+          else { G.food--; npc.food++; }
+          toast("Food given to " + npc.name);
+          npcGearSync(npc);
+          renderInvPanel(true);
+        }));
+    if (G.rawFood > 0)
+      invActionsEl.appendChild(actionButton(
+        "Give 1 raw meat (have ×" + G.rawFood + ")", function () {
+          G.rawFood--; npc.rawFood++;
+          toast("Raw meat given to " + npc.name +
+            " — they'll eat it if desperate");
+          npcGearSync(npc);
+          renderInvPanel(true);
+        }));
+    if (npcFoodTotal(npc) > 0)
+      invActionsEl.appendChild(actionButton(
+        "Take 1 food from " + npc.name, function () {
+          var kind = npc.cookedFood > 0 ? "cookedFood"
+            : npc.food > 0 ? "food" : "rawFood";
+          npc[kind]--;
+          var gn = gainFoodOrDrop(kind, 1);
+          toast("Food taken from " + npc.name +
+            (gn.note ? " · Pack full — " + gn.note : ""));
+          npcGearSync(npc);
+          renderInvPanel(true);
+        }));
+    if (G.bandages > 0)
+      invActionsEl.appendChild(actionButton(
+        "Give 1 bandage (have ×" + G.bandages + ")", function () {
+          G.bandages--; npc.bandages++;
+          toast("Bandage given to " + npc.name);
+          npcGearSync(npc);
+          renderInvPanel(true);
+        }));
+    if (npc.bandages > 0)
+      invActionsEl.appendChild(actionButton(
+        "Take 1 bandage from " + npc.name, function () {
+          npc.bandages--; G.bandages++;
+          toast("Bandage taken from " + npc.name);
+          npcGearSync(npc);
+          renderInvPanel(true);
+        }));
+    [["pistol", G.hasPistol, npc.hasPistol],
+     ["shotgun", G.hasShotgun, npc.hasShotgun],
+     ["bow", G.hasBow, npc.hasBow]].forEach(function (w) {
+      if (w[1] && !w[2]) invActionsEl.appendChild(actionButton(
+        "Give " + itemDef(w[0]).name.toLowerCase() + " to " + npc.name,
+        function () { npcGiveWeapon(npc, w[0]); renderInvPanel(true); },
+        "primary"));
+      if (w[2]) invActionsEl.appendChild(actionButton(
+        "Take " + itemDef(w[0]).name.toLowerCase() + " from " + npc.name,
+        function () { npcTakeWeapon(npc, w[0]); renderInvPanel(true); }));
+    });
+    invFooterEl.appendChild(actionButton("Close", function () {
+      closeInvPanel();
+    }, "primary"));
+  }
+
+  /* ---------- NPC driving (v1 test: road-grid refuel trips) ---------- */
+  function npcCarFree(car) {
+    if (!car || car.kind !== "car" || car.locked) return false;
+    if (car.npcDriver || car === drivingCar) return false;
+    if (car.hp <= 0) return false;
+    if (COOP && COOP.mode) {
+      var idx = cars.indexOf(car);
+      if (COOP.drivers[idx]) return false;
+      if ((COOP.passengers[idx] || []).length) return false;
+    }
+    if (NPCS.some(function (n) { return n.rideCar === car; }))
+      return false;
+    return true;
+  }
+  function npcDriveRoute(fx, fz, tx, tz, exactFinal) {
+    var lineFrom = npcNearestLine(fz, NPC_ROAD_Z);
+    var lineTo = npcNearestLine(tz, NPC_ROAD_Z);
+    var pts = [];
+    function push(x, z, exact) {
+      var last = pts[pts.length - 1];
+      if (!last || Math.hypot(x - last.x, z - last.z) > 2)
+        pts.push({ x: x, z: z, exact: !!exact });
+    }
+    if (lineFrom === lineTo) {
+      push(fx, lineFrom); push(tx, lineTo);
+    } else {
+      var vx = (fx + tx) / 2 < 0 ? -46 : 46;
+      push(fx, lineFrom); push(vx, lineFrom); push(vx, lineTo);
+      push(tx, lineTo);
+    }
+    push(tx, tz, exactFinal);
+    return pts;
+  }
+  function npcStartDriveTrip(npc) {
+    var best = null, bestD = 32;
+    cars.forEach(function (c) {
+      if (!npcCarFree(c) || c.fuel >= 75 || c.fuel < 4) return;
+      var d = Math.hypot(c.x - npc.x, c.z - npc.z);
+      if (d < bestD) { bestD = d; best = c; }
+    });
+    if (!best) { npc.driveCd = 50 + Math.random() * 40; return false; }
+    npc.car = best;
+    npc.state = "toCar";
+    npc.waypoints = npcRoadRoute(npc.x, npc.z, best.x, best.z);
+    npc.driveOrigin = { x: best.x, z: best.z };
+    if (npcNearPlayer(npc, 30))
+      toast(npc.name + " heads for the " + best.name.toLowerCase() +
+        " — looks like a Maple Gas refuel run");
+    return true;
+  }
+  function npcAbandonCar(npc, why) {
+    var car = npc.car;
+    npcExitVehicle(npc, true);
+    npc.driveCd = 240 + Math.random() * 180;
+    if (car && npcNearPlayer(npc, 34))
+      toast(npc.name + " abandons the " + car.name.toLowerCase() +
+        (why ? " — " + why : ""));
+    saveGameSoon();
+  }
+  function npcDriveUpdate(npc, dt) {
+    var car = npc.car;
+    if (!car || cars.indexOf(car) < 0) {
+      npc.car = null;
+      npc.state = npc.followerOf ? "follow" : "roam";
+      return;
+    }
+    npc.x = car.x; npc.z = car.z; npc.angle = car.angle;
+    /* swarm / disabled / dry tank: get out and deal with it */
+    var swarm = 0;
+    zombies.forEach(function (z) {
+      if (z.alive && Math.hypot(z.x - car.x, z.z - car.z) < 5.5) swarm++;
+    });
+    if (car.hp <= 0) { npcAbandonCar(npc, "engine's dead"); return; }
+    if (swarm >= 3 && Math.abs(car.speed) < 2.5) {
+      npcAbandonCar(npc, "zombies are swarming it");
+      return;
+    }
+    if (npc.drivePhase === "refuel") {
+      car.speed = 0;
+      car.fuel = Math.min(100, car.fuel + 17 * dt);
+      if (Math.random() < dt * 5 && npcNearPlayer(npc, 22))
+        tone(500 + Math.random() * 200, 700, 0.05, "sine", 0.02);
+      if (car.fuel >= 100) {
+        if (npcNearPlayer(npc, 30))
+          toast(npc.name + " filled the " + car.name.toLowerCase() +
+            " at Maple Gas — tank full");
+        npc.drivePhase = "return";
+        npc.driveWaypoints = npcDriveRoute(car.x, car.z,
+          npc.driveOrigin.x, npc.driveOrigin.z, true);
+        npc.driveFails = 0;
+      }
+      return;
+    }
+    if (car.fuel <= 0) { npcAbandonCar(npc, "tank's dry"); return; }
+    if (!npc.driveWaypoints.length) {
+      if (npc.drivePhase === "toGas") {
+        npc.drivePhase = "refuel";
+        car.speed = 0;
+        if (npcNearPlayer(npc, 30))
+          toast(npc.name + " pulls in at Maple Gas to refuel the " +
+            car.name.toLowerCase());
+      } else {
+        /* parked back near where they found it */
+        var parkedName = car.name;
+        npcExitVehicle(npc, true);
+        npc.driveCd = 320 + Math.random() * 240;
+        if (npcNearPlayer(npc, 34))
+          toast(npc.name + " parks the " + parkedName.toLowerCase() +
+            ", tank full. Town's better with fuel in it.");
+        saveGameSoon();
+      }
+      return;
+    }
+    var wp = npc.driveWaypoints[0];
+    var lastWp = npc.driveWaypoints.length === 1;
+    /* right-hand lane offset on road segments; exact for the
+       pump approach and the final park */
+    var tx = wp.x, tz = wp.z;
+    if (!wp.exact) {
+      var segDx = wp.x - car.x, segDz = wp.z - car.z;
+      var segD = Math.max(0.001, Math.hypot(segDx, segDz));
+      tx += (-segDz / segD) * 1.6;
+      tz += (segDx / segD) * 1.6;
+    }
+    var dx = tx - car.x, dz = tz - car.z;
+    var dist = Math.hypot(dx, dz);
+    var arriveR = lastWp ? 1.1 : 2.6;
+    if (dist < arriveR) {
+      npc.driveWaypoints.shift();
+      npc.driveStuckT = 0;
+      return;
+    }
+    var want = Math.atan2(dx, dz);
+    var diff = want - car.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    var reversing = npc.reverseT > 0;
+    if (reversing) npc.reverseT -= dt;
+    var targetSpeed = reversing ? -3.2
+      : Math.abs(diff) > 1.1 ? 1.6
+      : Math.abs(diff) > 0.45 ? 3.6
+      : lastWp && dist < 7 ? Math.max(1.4, dist * 0.55)
+      : 7.6;
+    if (swarm >= 2) targetSpeed = Math.max(targetSpeed, 6);
+    var accel = targetSpeed > car.speed ? 4.2 : 9;
+    car.speed += Math.max(-accel * dt,
+      Math.min(accel * dt, targetSpeed - car.speed));
+    var turnRate = 1.15 * Math.min(1, Math.abs(car.speed) / 4 + 0.25);
+    car.angle += Math.max(-turnRate * dt,
+      Math.min(turnRate * dt, diff)) * (car.speed < 0 ? -1 : 1);
+    car.steer = Math.max(-1, Math.min(1, diff * 1.4));
+    var stepX = Math.sin(car.angle) * car.speed * dt;
+    var stepZ = Math.cos(car.angle) * car.speed * dt;
+    var nx = car.x + stepX, nz = car.z + stepZ;
+    /* penetration only blocks when it worsens — the pump approach
+       itself overlaps the island, and the car must be able to
+       drive back out of it after refuelling */
+    var blocked = carStaticBlockedAt(car, nx, nz) ||
+      vehiclePenetration(car, nx, nz) >
+        Math.max(0.03, vehiclePenetration(car, car.x, car.z) + 0.02);
+    if (blocked && !reversing) {
+      car.speed = 0;
+      npc.driveStuckT += dt;
+      if (npc.driveStuckT > 0.9) {
+        npc.driveStuckT = 0;
+        npc.driveFails++;
+        if (npc.driveFails >= 5) {
+          npcAbandonCar(npc, "it's blocked in");
+          return;
+        }
+        /* reverse out, alternating the swing so one side's
+           clutter doesn't trap the car forever */
+        npc.reverseT = 1.1;
+        car.angle += (npc.driveFails % 2 ? -1 : 1) *
+          (0.3 + npc.driveFails * 0.12);
+      }
+    } else {
+      npc.driveStuckT = Math.max(0, npc.driveStuckT - dt);
+      if (!blocked) { car.x = nx; car.z = nz; }
+      else car.speed = 0;
+    }
+    car.fuel = Math.max(0, car.fuel -
+      dt * (0.25 + Math.abs(car.speed) * 0.045));
+    car.group.position.set(car.x, 0, car.z);
+    car.group.rotation.y = car.angle - Math.PI / 2;
+    car.group.rotation.x = car.steer *
+      Math.min(1, Math.abs(car.speed) / 14) * 0.05 *
+      Math.sign(car.speed || 1);
+    if (car.wheels) car.wheels.forEach(function (w) {
+      w.rotation.z -= car.speed * dt / (w.userData.r || car.wheelR || 0.37);
+    });
+    if (car.frontWheels) car.frontWheels.forEach(function (w) {
+      w.rotation.y = -car.steer * 0.42;
+    });
+    if (car.wheelSpin) car.wheelSpin.rotation.x = car.steer * 1.7;
+    car.headMat.emissiveIntensity = G.danger >= 2 ? 2.4 : 0.25;
+    car.tailMat.emissiveIntensity = targetSpeed < car.speed ? 1.6 : 0.35;
+    /* roadkill / shove, no player credit */
+    zombies.forEach(function (z) {
+      if (!z.alive) return;
+      var d = Math.hypot(z.x - car.x, z.z - car.z);
+      if (d > 2.45) return;
+      if (Math.abs(car.speed) > 5.5 && z.kind !== "brute") {
+        z.hp = 0;
+        finishZombieKill(z, true);
+        npc.meleeXP += 8;
+        damageVehicle(car, 1.8, "roadkill");
+        car.speed *= 0.93;
+        if (npcNearPlayer(npc, 30))
+          toast(npc.name + " ran one down in the " +
+            car.name.toLowerCase() + "!");
+      } else if (Math.abs(car.speed) > 0.4) {
+        var pushA = Math.atan2(z.x - car.x, z.z - car.z);
+        z.knockX += Math.sin(pushA) * 2.6;
+        z.knockZ += Math.cos(pushA) * 2.6;
+        z.stagger = Math.max(z.stagger, 0.3);
+      }
+    });
+    npc.x = car.x; npc.z = car.z; npc.angle = car.angle;
+    npc.speedNow = Math.abs(car.speed);
+  }
+
+  /* ---------- follower riding ---------- */
+  function npcRidersOf(car) {
+    return NPCS.filter(function (n) { return n.rideCar === car; });
+  }
+  function npcPickSeat(npc, car) {
+    if (car.kind === "scooter") {
+      return npcRidersOf(car).length ? null : "back";
+    }
+    if (car.kind === "tractor") {
+      return npcRidersOf(car).length ? null : "fender";
+    }
+    var taken = {};
+    if (COOP && COOP.mode) {
+      var idx = cars.indexOf(car);
+      (COOP.passengers[idx] || []).forEach(function (pid, i) {
+        taken[i + 1] = true;
+      });
+    }
+    npcRidersOf(car).forEach(function (n) {
+      if (typeof n.rideSeat === "number") taken[n.rideSeat] = true;
+    });
+    for (var s = 1; s <= 3; s++) if (!taken[s]) return s;
+    return null;
+  }
+  function npcSeatPos(npc, car) {
+    if (car.kind === "scooter") {
+      var back = carLocal(car, -1.02, 0);
+      return { x: back.x, z: back.z, y: 0.42 };
+    }
+    if (car.kind === "tractor") {
+      var fender = carLocal(car, -1.05, -0.88);
+      return { x: fender.x, z: fender.z, y: 1.8 };
+    }
+    var off = coopSeatOffset(car,
+      typeof npc.rideSeat === "number" ? npc.rideSeat : 1);
+    var pos = carLocal(car, off[0], off[1]);
+    return { x: pos.x, z: pos.z, y: car.seatY || 0 };
+  }
+  function npcFollowUpdate(npc, dt) {
+    var owner = npcOwnerPos(npc);
+    if (!owner) {
+      /* owner gone (guest left): back to roaming, gear kept */
+      npc.followerOf = null;
+      if (npc.rideCar) npcExitVehicle(npc, true);
+      npc.state = "roam";
+      npc.dwell = 4;
+      return;
+    }
+    if (owner.car && cars.indexOf(owner.car) >= 0) {
+      var car = owner.car;
+      if (npc.rideCar !== car) {
+        var dCar = Math.hypot(car.x - npc.x, car.z - npc.z);
+        var seat = npcPickSeat(npc, car);
+        if (seat == null) {
+          /* full: run after it, teleport-catchup when it stops */
+          if (dCar > 40 && Math.abs(car.speed) < 3) {
+            npc.x = car.x + 2.4; npc.z = car.z + 1.2;
+            resolveOverlap(npc, 0.34);
+          } else npcMoveToward(npc, car.x, car.z, 8.2, dt);
+          return;
+        }
+        if (dCar < 15 || Math.abs(car.speed) < 3.5) {
+          npc.rideCar = car;
+          npc.rideSeat = seat;
+          npc.state = "ride";
+          npcSyncGearVisual(npc);
+          if (npc.followerOf === "local")
+            toast(npc.name + (car.kind === "scooter"
+              ? " hops on behind you"
+              : car.kind === "tractor"
+                ? " climbs onto the tractor fender"
+                : " hops into the " + car.name.toLowerCase()));
+        } else if (dCar > 42) {
+          /* left behind at speed: catch up into the seat */
+          npc.rideCar = car;
+          npc.rideSeat = seat;
+          npc.state = "ride";
+          npcSyncGearVisual(npc);
+        } else {
+          npcMoveToward(npc, car.x, car.z, 8.6, dt);
+          return;
+        }
+      }
+      /* seated: seat may need to shuffle if a player took it */
+      if (car.kind === "car" && COOP && COOP.mode &&
+          typeof npc.rideSeat === "number") {
+        var riders = COOP.passengers[cars.indexOf(car)] || [];
+        if (riders.length >= npc.rideSeat) {
+          var free = null;
+          for (var s = riders.length + 1; s <= 3; s++) {
+            var clash = npcRidersOf(car).some(function (n) {
+              return n !== npc && n.rideSeat === s;
+            });
+            if (!clash) { free = s; break; }
+          }
+          if (free) npc.rideSeat = free;
+        }
+      }
+      var sp = npcSeatPos(npc, car);
+      npc.x = sp.x; npc.z = sp.z; npc.angle = car.angle;
+      npc.speedNow = Math.abs(car.speed);
+      return;
+    }
+    if (npc.rideCar) {
+      npcExitVehicle(npc, true);
+      npc.state = "follow";
+    }
+    if (owner.dead) { npc.speedNow = 0; return; }
+    if (npcCombat(npc, dt)) return;
+    if (npc.wait) {
+      npc.speedNow = 0;
+      npc.angle = angleLerp(npc.angle,
+        Math.atan2(owner.x - npc.x, owner.z - npc.z),
+        Math.min(1, dt * 4));
+      return;
+    }
+    var ownerZone = zoneOf(owner.x, owner.z);
+    var tx, tz;
+    if (ownerZone && ownerZone.door) {
+      /* waits outside the door, like Biscuit */
+      tx = ownerZone.cx - 1.4; tz = ownerZone.frontZ + 1.9;
+    } else {
+      var fx = Math.sin(owner.angle), fz = Math.cos(owner.angle);
+      tx = owner.x - fz * 1.2 - fx * 0.6;  /* right heel */
+      tz = owner.z + fx * 1.2 - fz * 0.6;
+    }
+    var dist = Math.hypot(tx - npc.x, tz - npc.z);
+    if (dist > 38 && !ownerZone) {
+      npc.x = tx; npc.z = tz; dist = 0;
+      resolveOverlap(npc, 0.34);
+    }
+    if (dist > 0.55) {
+      var speed = dist > 10 ? 8.4 : dist > 3 ? 5.6
+        : Math.max(1.8, dist * 2.8);
+      if (npc.hunger <= 0) speed *= 0.8;
+      npcMoveToward(npc, tx, tz, speed, dt);
+      if (npc.stuckT > 1.8 && dist > 3.4) {
+        npc.x = tx; npc.z = tz; npc.stuckT = 0;
+        resolveOverlap(npc, 0.34);
+      }
+    } else {
+      npc.speedNow = 0;
+      npc.angle = angleLerp(npc.angle, owner.angle, Math.min(1, dt * 3));
+    }
+  }
+
+  /* ---------- roam / needs / main NPC update ---------- */
+  function npcNeedsUpdate(npc, dt) {
+    var follower = !!npc.followerOf;
+    npc.hunger = Math.max(0, npc.hunger -
+      dt * (follower ? 0.21 : 0.15));
+    npc.requestCd = Math.max(0, npc.requestCd - dt);
+    /* eat their own food first */
+    if (npc.hunger < 38 && npcFoodTotal(npc) > 0 &&
+        npc.state !== "downed") {
+      if (npc.cookedFood > 0) { npc.cookedFood--; npc.hunger += 58; }
+      else if (npc.food > 0) { npc.food--; npc.hunger += 42; }
+      else { npc.rawFood--; npc.hunger += 30; }
+      npc.hunger = Math.min(100, npc.hunger);
+      npc.wantsFood = false;
+      npcSyncBubble(npc);
+    }
+    var wants = npc.state !== "downed" && npc.hunger < 45 &&
+      npcFoodTotal(npc) === 0 && npc.requestCd <= 0;
+    if (wants && !npc.wantsFood) {
+      npc.wantsFood = true;
+      npcSyncBubble(npc);
+      if (npcNearPlayer(npc, 26) &&
+          elapsed - npc.hungryToastAt > 60) {
+        npc.hungryToastAt = elapsed;
+        toast(npc.followerOf === "local"
+          ? npc.name + " is hungry — talk to them and give food"
+          : npc.name + " is asking for food — talk to them " +
+            "(material reward, friendship up)");
+      }
+    } else if (!wants && npc.wantsFood && npc.hunger >= 45) {
+      npc.wantsFood = false;
+      npcSyncBubble(npc);
+    }
+    /* slow regen when fed */
+    if (npc.state !== "downed" && npc.hunger > 50 && npc.hp < npc.maxHp) {
+      npc.hp = Math.min(npc.maxHp, npc.hp + dt * 0.55);
+      npcSyncBar(npc);
+    }
+  }
+  function npcRoamUpdate(npc, dt) {
+    if (npcCombat(npc, dt)) {
+      npc.waypoints = [];
+      return;
+    }
+    /* occasionally drive an unlocked car to Maple Gas */
+    npc.driveCd -= dt;
+    if (npc.driveCd <= 0 && !npc.followerOf && npc.hp > 40) {
+      if (npcStartDriveTrip(npc)) return;
+    }
+    if (npc.waypoints.length) {
+      if (npcFollowWaypoints(npc, dt, 2.35, 0.8))
+        npc.dwell = 7 + Math.random() * 14;
+      return;
+    }
+    npc.speedNow = 0;
+    npc.dwell -= dt;
+    /* face a nearby survivor, pause the stroll */
+    var faceD = 2.8, face = null;
+    if (!G.dead && !drivingCar) {
+      var pd = Math.hypot(P.x - npc.x, P.z - npc.z);
+      if (pd < faceD) { faceD = pd; face = { x: P.x, z: P.z }; }
+    }
+    if (COOP && COOP.mode === "host") {
+      Object.keys(COOP.guests).forEach(function (id) {
+        var gst = COOP.guests[id].state;
+        if (!gst || gst.dead) return;
+        var d2 = Math.hypot(gst.x - npc.x, gst.z - npc.z);
+        if (d2 < faceD) { faceD = d2; face = { x: gst.x, z: gst.z }; }
+      });
+    }
+    if (face) {
+      npc.angle = angleLerp(npc.angle,
+        Math.atan2(face.x - npc.x, face.z - npc.z), Math.min(1, dt * 6));
+      npc.dwell = Math.max(npc.dwell, 2.5);
+    } else if (npc.dwell <= 0) {
+      npcPickRoamTarget(npc);
+    }
+  }
+  function npcPose(npc, dt, guestPuppet) {
+    if (!npc.group || !npc.parts) return;
+    var p = npc.parts;
+    npc.phase += dt * (2.6 + npc.speedNow * 2.1);
+    var trot = Math.min(1, npc.speedNow / 3.4);
+    var sw = Math.sin(npc.phase) * 0.58 * trot;
+    var downed = npc.state === "downed";
+    var seated = !!(npc.rideCar || npc.car);
+    if (seated) {
+      p.legL.rotation.x = -1.12; p.legR.rotation.x = -1.12;
+      p.armL.rotation.x = npc.car ? -0.95 : -0.4;
+      p.armR.rotation.x = npc.car ? -0.95 : -0.4;
+      if (npc.rideCar && npc.rideCar.kind === "scooter") {
+        p.legL.rotation.x = -0.7; p.legR.rotation.x = -0.7;
+        p.armL.rotation.x = -0.85; p.armR.rotation.x = -0.85;
+      }
+    } else if (downed) {
+      p.legL.rotation.x = 0.15; p.legR.rotation.x = -0.1;
+      p.armL.rotation.x = -2.4 + Math.sin(elapsed * 2.2) * 0.14;
+      p.armR.rotation.x = -0.4;
+    } else {
+      p.legL.rotation.x = sw;
+      p.legR.rotation.x = -sw;
+      npc.swingT = Math.min(1, npc.swingT + dt / 0.46);
+      var aiming = npc.weapon !== "axe" && npc.atkCd > 0.25;
+      if (npc.swingT < 1 && npc.weapon === "axe") {
+        var st = npc.swingT;
+        p.armR.rotation.x = st < 0.4 ? -3.1 * (st / 0.4)
+          : -3.1 + 2.85 * ((st - 0.4) / 0.6);
+        p.armL.rotation.x = -sw * 0.7;
+      } else if (aiming || (npc.weapon !== "axe" && trot < 0.2 &&
+          npc.state !== "roam")) {
+        p.armR.rotation.x = -1.45;
+        p.armL.rotation.x = npc.weapon === "pistol" ? -sw * 0.5 : -1.3;
+      } else {
+        p.armL.rotation.x = -sw * 0.8;
+        p.armR.rotation.x = sw * 0.8;
+      }
+    }
+    npc.flashT = Math.max(0, npc.flashT - dt * 5);
+    p.jacketMat.emissiveIntensity = npc.flashT * 0.55;
+    p.skinMat.emissiveIntensity = npc.flashT * 0.55;
+    var y = groundYAt(npc.x, npc.z) +
+      Math.abs(Math.cos(npc.phase)) * 0.04 * trot;
+    if (npc.rideCar) y = npcSeatPos(npc, npc.rideCar).y;
+    else if (npc.car) y = npc.car.seatY || 0;
+    if (npc.car && npc.car.kind === "car") {
+      var dOff = coopSeatOffset(npc.car, "driver");
+      var dPos = carLocal(npc.car, dOff[0], dOff[1]);
+      npc.group.position.set(dPos.x, y, dPos.z);
+    } else {
+      npc.group.position.set(npc.x, downed ? 0.12 : y, npc.z);
+    }
+    npc.group.rotation.y = npc.angle;
+    npc.group.rotation.x = downed ? 1.38
+      : seated ? 0.05 : Math.min(1, npc.speedNow / 7) * 0.06;
+    npc.group.scale.set(seated ? 0.92 : 1, seated ? 0.82 : 1,
+      seated ? 0.92 : 1);
+    npc.group.visible = Math.hypot(npc.x - P.x, npc.z - P.z) < 62;
+    npcSyncNameplate(npc);
+    npcSyncBubble(npc);
+    npcSyncBar(npc);
+  }
+  function updateNPCs(dt) {
+    var guest = COOP && COOP.mode === "guest";
+    NPCS.forEach(function (npc) {
+      npc.atkCd = Math.max(0, npc.atkCd - dt);
+      npc.reloadT = Math.max(0, npc.reloadT - dt);
+      if (guest) {
+        /* puppet: interpolate the host's survivor */
+        var gx = npc.netX - npc.x, gz = npc.netZ - npc.z;
+        var gd = Math.hypot(gx, gz);
+        if (gd > 16) { npc.x = npc.netX; npc.z = npc.netZ; }
+        else {
+          var k = Math.min(1, dt * 8);
+          npc.x += gx * k; npc.z += gz * k;
+          npc.speedNow = gd * 6;
+        }
+        npc.angle = angleLerp(npc.angle, npc.netAngle, Math.min(1, dt * 8));
+        if (npc.rideCar && cars.indexOf(npc.rideCar) >= 0) {
+          var sp = npcSeatPos(npc, npc.rideCar);
+          npc.x = sp.x; npc.z = sp.z; npc.angle = npc.rideCar.angle;
+          npc.speedNow = Math.abs(npc.rideCar.speed || 0);
+        } else if (npc.car && cars.indexOf(npc.car) >= 0) {
+          npc.x = npc.car.x; npc.z = npc.car.z;
+          npc.angle = npc.car.angle;
+          npc.speedNow = Math.abs(npc.car.speed || 0);
+        }
+        npcPose(npc, dt, true);
+        return;
+      }
+      /* host / solo brain */
+      npcNeedsUpdate(npc, dt);
+      if (npc.state === "downed") {
+        npc.speedNow = 0;
+        npc.downedT -= dt;
+        if (npc.downedT <= 0) {
+          npc.state = npc.followerOf ? "follow" : "roam";
+          npc.hp = 25;
+          npc.hunger = Math.max(npc.hunger, 35);
+          npc.waypoints = [];
+          npc.dwell = 4;
+          npcSyncBar(npc);
+          npcSyncBubble(npc);
+          npcSyncGearVisual(npc);
+          toast(npc.name + " crawled back up on their own — " +
+            "hurt, but alive. Food and friendship would help.");
+          if (COOP && COOP.mode === "host")
+            coopBroadcast({ t: "toast",
+              msg: npc.name + " crawled back up on their own" });
+          updateObjectivePill();
+          saveGame();
+        }
+      } else if (npc.state === "drive") {
+        npcDriveUpdate(npc, dt);
+      } else if (npc.state === "toCar") {
+        var car = npc.car;
+        if (!car || !npcCarFree(car) || npc.followerOf) {
+          npc.car = null;
+          npc.state = npc.followerOf ? "follow" : "roam";
+          npc.driveCd = 120;
+          npc.waypoints = [];
+        } else if (npcCombat(npc, dt)) {
+          /* defend first, drive after */
+        } else {
+          var dCar = Math.hypot(car.x - npc.x, car.z - npc.z);
+          if (dCar < 2.6) {
+            car.npcDriver = npc;
+            npc.state = "drive";
+            npc.drivePhase = "toGas";
+            npc.driveFails = 0;
+            npc.driveWaypoints = npcDriveRoute(car.x, car.z,
+              GAS_PUMP.x, 31.4, true);
+            car.doorT = 1;
+            npcSyncGearVisual(npc);
+            if (npcNearPlayer(npc, 30))
+              toast(npc.name + " gets in the " + car.name.toLowerCase() +
+                " — Maple Gas refuel run");
+          } else if (npc.waypoints.length) {
+            npcFollowWaypoints(npc, dt, 3.4, 1.6);
+            if (!npc.waypoints.length)
+              npc.waypoints = [{ x: car.x, z: car.z }];
+          } else {
+            npcMoveToward(npc, car.x, car.z, 3.6, dt);
+          }
+        }
+      } else if (npc.state === "follow" || npc.state === "ride") {
+        npcFollowUpdate(npc, dt);
+      } else {
+        npcRoamUpdate(npc, dt);
+      }
+      /* gentle separation from the player and each other */
+      if (npc.state !== "downed" && !npc.rideCar && !npc.car) {
+        var bodies = [{ x: P.x, z: P.z }, { x: DOG.x, z: DOG.z },
+                      { x: MARA.x, z: MARA.z }];
+        NPCS.forEach(function (o) {
+          if (o !== npc && o.state !== "downed" && !o.rideCar && !o.car)
+            bodies.push(o);
+        });
+        bodies.forEach(function (b) {
+          var sx = npc.x - b.x, sz = npc.z - b.z;
+          var sd = Math.hypot(sx, sz);
+          if (sd > 0.001 && sd < 0.72) {
+            npc.x += sx / sd * (0.72 - sd) * 0.5;
+            npc.z += sz / sd * (0.72 - sd) * 0.5;
+          }
+        });
+        resolveOverlap(npc, 0.34);
+      }
+      npcPose(npc, dt, false);
+    });
+    /* dialogue auto-close when you walk away */
+    if (dialogueOpen && dialogueTarget) {
+      var tx = dialogueTarget.type === "npc" ? dialogueTarget.npc.x
+        : dialogueTarget.type === "dog" ? DOG.x : null;
+      var tz = dialogueTarget.type === "npc" ? dialogueTarget.npc.z
+        : dialogueTarget.type === "dog" ? DOG.z : null;
+      if (tx != null && Math.hypot(tx - P.x, tz - P.z) > 7.5)
+        closeDialogue();
+    }
+    updateObjectivePill();
+  }
+  function updatePhase14(dt) {
+    updateNPCs(dt);
   }
 
   /* ---------------- weather over the Danger cycle ---------------- */
@@ -13973,10 +16786,6 @@
       toast("Stand by the campfire to dismantle it");
       return false;
     }
-    if (!salvageLabel()) {
-      bagFullToast("make room to salvage — store gear in a storage box");
-      return false;
-    }
     var idx = campfires.indexOf(fire);
     if (idx < 0) return false;
     campfires.splice(idx, 1);
@@ -14137,8 +16946,7 @@
           small: "1 log · planks " + G.planks + " · " +
             craftHaveLabel("logs", "logs") +
             " (stacks: planks 15, logs 5 per slot)",
-          disabled: craftCount("logs") <= 0 ||
-            capacityFor("planks", craftBagRemovals([{ id: "logs", qty: 1 }])) <= 0,
+          disabled: craftCount("logs") <= 0,
           fn: function () { menuState.confirm = null; craftPlanks(); renderMenu(true); } },
         { label: G.hasBow ? "Bow — crafted"
             : weaponInStorage("bow") ? "Bow — in storage" : "Bow",
@@ -14153,8 +16961,7 @@
           small: "1 log · arrows ×" + G.arrows +
             (hasQuiver() ? "/" + QUIVER_CAP + " quiver" : " (stack of 10/slot)") +
             " · " + craftHaveLabel("logs", "logs"),
-          disabled: craftCount("logs") <= 0 ||
-            capacityFor("arrows", craftBagRemovals([{ id: "logs", qty: 1 }])) <= 0,
+          disabled: craftCount("logs") <= 0,
           fn: function () { menuState.confirm = null; craftArrows(); renderMenu(true); } },
         { label: "Wooden storage box",
           small: skillLevel(G.woodXP) < 3
@@ -14163,19 +16970,15 @@
               craftHaveLabel("planks", "planks") +
               (!canAddItem("storageBox", 1,
                   craftBagRemovals([{ id: "planks", qty: 8 }]))
-                ? " · bag full — needs a free slot" : ""),
-          disabled: skillLevel(G.woodXP) < 3 || craftCount("planks") < 8 ||
-            !canAddItem("storageBox", 1,
-              craftBagRemovals([{ id: "planks", qty: 8 }])),
+                ? " · bag full — it drops in a gear box at your feet" : ""),
+          disabled: skillLevel(G.woodXP) < 3 || craftCount("planks") < 8,
           fn: function () { menuState.confirm = null; craftStorageBox(); renderMenu(true); } },
         { label: "Wooden tool set",
           small: skillLevel(G.woodXP) < 5
             ? "unlocks at Woodcutting Lv5 (you're Lv" + skillLevel(G.woodXP) + ") · 5 logs + 10 planks"
             : "5 logs + 10 planks · dismantle 3 cars for metal · " + haveText(),
           disabled: skillLevel(G.woodXP) < 5 ||
-            !canCraftCost([{ id: "logs", qty: 5 }, { id: "planks", qty: 10 }]) ||
-            !canAddItem("toolSet", 1, craftBagRemovals(
-              [{ id: "logs", qty: 5 }, { id: "planks", qty: 10 }])),
+            !canCraftCost([{ id: "logs", qty: 5 }, { id: "planks", qty: 10 }]),
           fn: function () { menuState.confirm = null; craftToolSet(); renderMenu(true); } },
         { label: "Lockpick",
           small: "3 metal · 5 attempts · pick locked vehicles · Mechanic Lv" +
@@ -14184,10 +16987,8 @@
             "% · " + craftHaveLabel("metal", "metal") +
             (!canAddItem("lockpick", 1,
                 craftBagRemovals([{ id: "metal", qty: 3 }]))
-              ? " · bag full — needs a free slot" : ""),
-          disabled: craftCount("metal") < 3 ||
-            !canAddItem("lockpick", 1,
-              craftBagRemovals([{ id: "metal", qty: 3 }])),
+              ? " · bag full — it drops in a gear box at your feet" : ""),
+          disabled: craftCount("metal") < 3,
           fn: function () { menuState.confirm = null; craftLockpick(); renderMenu(true); } },
       ];
       /* Phase 13 gear crafts: cloth + leather, never loot */
@@ -14200,9 +17001,8 @@
           small: gearCostLabel(recipe.costs) + " · " + recipe.note +
             " · have " + gearHaveLabel(recipe.costs) +
             (!canAddItem(gid, 1, craftBagRemovals(recipe.costs))
-              ? " · bag full — needs a free slot" : ""),
-          disabled: !canCraftCost(recipe.costs) ||
-            !canAddItem(gid, 1, craftBagRemovals(recipe.costs)),
+              ? " · bag full — it drops in a gear box at your feet" : ""),
+          disabled: !canCraftCost(recipe.costs),
           fn: function () {
             menuState.confirm = null; craftGear(gid); renderMenu(true);
           }
@@ -14220,7 +17020,7 @@
             itemDef(y.id).name.toLowerCase() +
             (did === "snareTrap"
               ? " · cloth only comes from dismantling" : ""),
-          disabled: !canAddItem(y.id, y.qty, [{ id: did, qty: 1 }]),
+          disabled: false,
           fn: function () {
             menuState.confirm = null;
             dismantleGearAtBench(did); renderMenu(true);
@@ -14968,6 +17768,7 @@
     updateFlashlight(dt);
     updatePhase6(dt);
     updatePhase13(dt);
+    updatePhase14(dt);
     updateAmbience(dt);
     updateCulling(dt);
     minimapTimer -= dt;
@@ -15047,6 +17848,20 @@
       var zAggro = aggro * (z.kind === "runner" ? 1.18
         : z.kind === "screamer" ? 1.1 : 1);
       var chasing = !tgt.dead && dist < zAggro;
+      /* roaming survivors draw bites too — nearest living target wins;
+         downed NPCs, Mara and Biscuit are never targeted */
+      NPCS.forEach(function (n) {
+        if (n.state === "downed") return;
+        var nd = Math.hypot(n.x - z.x, n.z - z.z);
+        if (nd < zAggro && (tgt.dead || nd < dist)) {
+          tgt = { x: n.x, z: n.z, dead: false,
+                  car: n.car || n.rideCar || null,
+                  id: "npc:" + n.id, npc: n };
+          tx2 = n.x; tz2 = n.z;
+          dx = tx2 - z.x; dz = tz2 - z.z; dist = nd;
+          chasing = true;
+        }
+      });
       var attracted = !chasing && z.attractT > 0 && !tgt.dead;
       var mvx = 0, mvz = 0, speed = 0;
 
@@ -15161,7 +17976,8 @@
             G.shake = reducedMotion ? 0 : Math.max(G.shake,
               z.kind === "brute" ? 0.26 : 0.14);
           damageVehicle(tgt.car, zdef.vehicleDmg, "pounding");
-          if (elapsed - G.barricadeToastAt > 8) {
+          if (elapsed - G.barricadeToastAt > 8 &&
+              (!tgt.npc || Math.hypot(P.x - z.x, P.z - z.z) < 18)) {
             G.barricadeToastAt = elapsed;
             var condNow = vehicleCondition(tgt.car);
             toast((z.kind === "brute" ? "The brute is wrecking the " : "It's pounding on the ") +
@@ -15175,7 +17991,9 @@
         z.angle = angleLerp(z.angle, Math.atan2(dx, dz), Math.min(1, dt * 6));
         if (z.biteCd <= 0) {
           z.biteCd = zdef.biteCd; z.lunge = 1;
-          if (tgt.id === "local") {
+          if (tgt.npc) {
+            damageNPC(tgt.npc, zdef.bite);
+          } else if (tgt.id === "local") {
             damagePlayer(zdef.bite, "bite");
             if (z.kind === "brute")
               toast("Brute hit — that one hurt! Keep moving.");
@@ -16446,7 +19264,10 @@
     }
     var idx = cars.indexOf(car);
     var riders = COOP.passengers[idx] || [];
-    if (riders.length >= coopSeatCapacity(car) - 1) {
+    var npcRiders = NPCS.filter(function (n) {
+      return n.rideCar === car;
+    }).length;
+    if (riders.length + npcRiders >= coopSeatCapacity(car) - 1) {
       toast(car.name + " is full (4 survivors)");
       return false;
     }
@@ -16565,7 +19386,8 @@
       if (!Array.isArray(bs)) return;
       var x = coopClamp(bs[0], BOUNDS.minX, BOUNDS.maxX, 0);
       var z = coopClamp(bs[1], BOUNDS.minZ, BOUNDS.maxZ, 0);
-      var kind = bs[3] === 1 ? "salvage" : bs[3] === 2 ? "overflow" : "crafted";
+      var kind = bs[3] === 1 ? "salvage" : bs[3] === 2 ? "overflow"
+        : bs[3] === 3 ? "drop" : "crafted";
       var found = null;
       storageBoxes.forEach(function (b) {
         if (matched.indexOf(b) < 0 && b.kind === kind &&
@@ -16575,8 +19397,8 @@
       if (!found) {
         found = spawnStorageBox(x, z, coopClamp(bs[2], -7, 7, 0), items,
           { kind: kind,
-            despawnInMs: kind === "salvage"
-              ? Math.max(1000, coopClamp(bs[5], 0, 300, 120) * 1000) : 0 });
+            despawnInMs: kind === "salvage" || kind === "drop"
+              ? Math.max(1000, coopClamp(bs[5], 0, 600, 240) * 1000) : 0 });
       } else {
         found.x = x; found.z = z;
         found.angle = coopClamp(bs[2], -7, 7, found.angle);
@@ -16589,7 +19411,8 @@
            close syncs them (same rule as trunks) */
         if (!(invUI.open && invUI.box === found))
           found.items = items;
-        if (kind === "salvage" && typeof bs[5] === "number")
+        if ((kind === "salvage" || kind === "drop") &&
+            typeof bs[5] === "number")
           found.despawnAt = performance.now() +
             Math.max(0, coopClamp(bs[5], 0, 300, 0)) * 1000;
       }
@@ -16609,8 +19432,8 @@
     var x = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
     var z = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
     if (coopGuestDist(g, x, z) > 14) return;
-    var kind = msg.kind === "salvage" || msg.kind === "overflow"
-      ? msg.kind : "crafted";
+    var kind = msg.kind === "salvage" || msg.kind === "overflow" ||
+        msg.kind === "drop" ? msg.kind : "crafted";
     var boxObj = null;
     storageBoxes.forEach(function (b) {
       if (Math.hypot(b.x - x, b.z - z) < 1.6) boxObj = b;
@@ -16625,7 +19448,9 @@
         { kind: kind });
       toast(g.name + (kind === "crafted"
         ? " placed a wooden storage box"
-        : " left a salvage crate — grab the gear before it despawns"));
+        : kind === "drop"
+          ? " dropped a gear box — grab it before it despawns"
+          : " left a salvage crate — grab the gear before it despawns"));
       saveGame();
     } else if (msg.act === "items") {
       if (!boxObj) return;
@@ -16746,7 +19571,7 @@
              feedCd: Math.round(DOG.feedCd * 10) / 10,
              sit: Math.round(DOG.sit * 100) / 100,
              wag: DOG.wag > 0 ? 1 : 0, bark: DOG.barkT > 0 ? 1 : 0,
-             met: !!DOG.met },
+             met: !!DOG.met, mode: DOG.mode },
       cars: cars.map(function (c) {
         ensureVehicleState(c);
         return [Math.round(c.x * 100) / 100, Math.round(c.z * 100) / 100,
@@ -16798,11 +19623,38 @@
       boxes: storageBoxes.map(function (b) {
         return [Math.round(b.x * 100) / 100, Math.round(b.z * 100) / 100,
                 Math.round(b.angle * 100) / 100,
-                b.kind === "salvage" ? 1 : b.kind === "overflow" ? 2 : 0,
+                b.kind === "salvage" ? 1 : b.kind === "overflow" ? 2
+                  : b.kind === "drop" ? 3 : 0,
                 serializeSlots(b.items),
-                b.kind === "salvage" && b.despawnAt
+                (b.kind === "salvage" || b.kind === "drop") && b.despawnAt
                   ? Math.max(0, Math.round(
                       (b.despawnAt - performance.now()) / 1000)) : 0];
+      }),
+      /* Phase 14 roaming survivors: host simulates, guests puppet.
+         Full inventory rides along so Lv5 gear panels agree. */
+      npcs: NPCS.map(function (n) {
+        return {
+          id: n.id,
+          x: Math.round(n.x * 100) / 100, z: Math.round(n.z * 100) / 100,
+          a: Math.round(n.angle * 1000) / 1000,
+          hp: Math.round(n.hp), hunger: Math.round(n.hunger),
+          state: n.state, followerOf: n.followerOf, wait: !!n.wait,
+          weapon: n.weapon, wantsFood: !!n.wantsFood,
+          downedT: Math.round(Math.max(0, n.downedT)),
+          ride: n.rideCar ? cars.indexOf(n.rideCar) : -1,
+          seat: typeof n.rideSeat === "number" ? n.rideSeat
+            : n.rideSeat || null,
+          drive: n.car ? cars.indexOf(n.car) : -1,
+          friendship: n.friendship, met: n.met,
+          slots: serializeSlots(n.slots), bag: n.bag, armor: n.armor,
+          accessory: n.accessory, quiverArrows: n.quiverArrows || 0,
+          accessoryDur: n.accessoryDur || 0,
+          food: n.food, rawFood: n.rawFood, cookedFood: n.cookedFood,
+          bandages: n.bandages,
+          hasPistol: !!n.hasPistol, mag: n.mag || 0,
+          hasShotgun: !!n.hasShotgun, shellMag: n.shellMag || 0,
+          hasBow: !!n.hasBow, meleeXP: n.meleeXP, shootXP: n.shootXP
+        };
       })
     };
   }
@@ -16868,6 +19720,10 @@
       DOG.wag = snap.dog.wag ? Math.max(DOG.wag, 0.4) : DOG.wag;
       DOG.barkT = snap.dog.bark ? Math.max(DOG.barkT, 0.4) : DOG.barkT;
       DOG.met = !!snap.dog.met;
+      if (["follow", "camp", "hidden"].indexOf(snap.dog.mode) >= 0) {
+        DOG.mode = snap.dog.mode;
+        if (DOG.group) DOG.group.visible = DOG.mode !== "hidden";
+      }
     }
     /* cars */
     (snap.cars || []).forEach(function (cs, i) {
@@ -16991,6 +19847,7 @@
     if (Array.isArray(snap.snares)) coopApplySnares(snap.snares);
     if (Array.isArray(snap.racks)) coopApplyRacks(snap.racks);
     if (Array.isArray(snap.boxes)) coopApplyBoxes(snap.boxes);
+    if (Array.isArray(snap.npcs)) coopApplyNPCs(snap.npcs);
     /* campfires reconcile */
     if (Array.isArray(snap.fires)) {
       var matched = [];
@@ -17028,6 +19885,219 @@
     if (!g.state) return 1e9;
     return Math.hypot(g.state.x - x, g.state.z - z);
   }
+  /* ---------- Phase 14 NPC co-op ---------- */
+  function coopApplyNPCs(list) {
+    list.forEach(function (ns) {
+      if (!ns || typeof ns.id !== "string") return;
+      var npc = npcById(ns.id);
+      if (!npc) return;
+      npc.netX = coopClamp(ns.x, BOUNDS.minX, BOUNDS.maxX, npc.x);
+      npc.netZ = coopClamp(ns.z, BOUNDS.minZ, BOUNDS.maxZ, npc.z);
+      npc.netAngle = coopClamp(ns.a, -7, 7, npc.angle);
+      npc.hp = coopClamp(ns.hp, 0, npc.maxHp, npc.hp);
+      npc.hunger = coopClamp(ns.hunger, 0, 100, npc.hunger);
+      if (["roam", "follow", "ride", "downed", "toCar", "drive"]
+          .indexOf(ns.state) >= 0) npc.state = ns.state;
+      npc.followerOf = typeof ns.followerOf === "string"
+        ? ns.followerOf : null;
+      npc.wait = !!ns.wait;
+      if (["axe", "pistol", "shotgun", "bow"].indexOf(ns.weapon) >= 0)
+        npc.weapon = ns.weapon;
+      npc.wantsFood = !!ns.wantsFood;
+      npc.downedT = coopClamp(ns.downedT, 0, NPC_DOWNED_SECONDS, 0);
+      npc.rideCar = (typeof ns.ride === "number" && cars[ns.ride])
+        ? cars[ns.ride] : null;
+      npc.rideSeat = ns.seat == null ? null : ns.seat;
+      npc.car = (typeof ns.drive === "number" && cars[ns.drive])
+        ? cars[ns.drive] : null;
+      cars.forEach(function (c) {
+        if (c.npcDriver === npc && c !== npc.car) c.npcDriver = null;
+      });
+      if (npc.car) npc.car.npcDriver = npc;
+      if (ns.friendship && typeof ns.friendship === "object") {
+        Object.keys(ns.friendship).forEach(function (pid) {
+          npc.friendship[pid] =
+            coopClamp(ns.friendship[pid], 0, 9999, 0);
+        });
+      }
+      if (ns.met && typeof ns.met === "object") {
+        Object.keys(ns.met).forEach(function (pid) {
+          npc.met[pid] = !!ns.met[pid];
+        });
+      }
+      /* inventory: never overwrite the Lv5 panel being edited */
+      if (!(invUI.open && invUI.mode === "npc" && invUI.npc === npc)) {
+        npc.bag = ITEMS[ns.bag] && ITEMS[ns.bag].slot === "bag"
+          ? ns.bag : null;
+        npc.armor = ITEMS[ns.armor] && ITEMS[ns.armor].slot === "armor"
+          ? ns.armor : null;
+        npc.accessory = ITEMS[ns.accessory] &&
+            ITEMS[ns.accessory].slot === "accessory" ? ns.accessory : null;
+        npcSetCapacity(npc);
+        npc.slots = deserializeSlots(ns.slots, npcCapacity(npc));
+        npc.quiverArrows = Math.floor(
+          coopClamp(ns.quiverArrows, 0, QUIVER_CAP, 0));
+        npc.accessoryDur = Math.floor(coopClamp(ns.accessoryDur, 0, 3, 0));
+        npc.food = Math.floor(coopClamp(ns.food, 0, 99, 0));
+        npc.rawFood = Math.floor(coopClamp(ns.rawFood, 0, 99, 0));
+        npc.cookedFood = Math.floor(coopClamp(ns.cookedFood, 0, 99, 0));
+        npc.bandages = Math.floor(coopClamp(ns.bandages, 0, 99, 0));
+        npc.hasPistol = !!ns.hasPistol;
+        npc.mag = Math.floor(coopClamp(ns.mag, 0, 6, 0));
+        npc.hasShotgun = !!ns.hasShotgun;
+        npc.shellMag = Math.floor(coopClamp(ns.shellMag, 0, 4, 0));
+        npc.hasBow = !!ns.hasBow;
+        npc.meleeXP = coopClamp(ns.meleeXP, 0, 999999, npc.meleeXP);
+        npc.shootXP = coopClamp(ns.shootXP, 0, 999999, npc.shootXP);
+      }
+      npcSyncGearVisual(npc);
+      npcSyncBar(npc);
+      npcSyncBubble(npc);
+      npcSyncNameplate(npc);
+    });
+    updateObjectivePill();
+  }
+  function hostNPCAction(id, g, msg) {
+    var npc = npcById(msg.id);
+    function ack(ok, extra) {
+      var out = { t: "npcAck", act: msg.act, id: msg.id, ok: !!ok };
+      if (extra) Object.keys(extra).forEach(function (k) {
+        out[k] = extra[k];
+      });
+      coopSendTo(id, out);
+    }
+    if (!npc) { ack(false); return; }
+    var dist = coopGuestDist(g, npc.x, npc.z);
+    if (msg.act === "talk") {
+      if (dist > 6 || npc.state === "downed") { ack(false); return; }
+      var firstMet = !npc.met[id];
+      npc.met[id] = true;
+      if (firstMet) addFriendship(npc, id, 6, "met");
+      else if (elapsed - (npc.talkCdBy[id] || -999) > 90) {
+        npc.talkCdBy[id] = elapsed;
+        addFriendship(npc, id, 4, "talk");
+      }
+      ack(true);
+      return;
+    }
+    if (msg.act === "food") {
+      var kind = msg.kind === "cookedFood" ? "cookedFood" : "food";
+      if (dist > 6 || npc.state === "downed" || npc.car || npc.rideCar) {
+        ack(false, { kind: kind });
+        return;
+      }
+      var reward = npcReceiveFood(npc, id);
+      toast(g.name + " fed " + npc.name);
+      ack(true, { kind: kind, reward: reward });
+      return;
+    }
+    if (msg.act === "revive") {
+      if (npc.state !== "downed" || dist > 5) { ack(false); return; }
+      reviveNPC(npc, id);
+      toast(g.name + " revived " + npc.name);
+      ack(true);
+      return;
+    }
+    if (msg.act === "recruit") {
+      if (dist > 6 || npc.state === "downed" || npc.car) {
+        ack(false);
+        return;
+      }
+      ack(recruitNPC(npc, id));
+      return;
+    }
+    if (msg.act === "part") {
+      ack(partWaysNPC(npc, id));
+      return;
+    }
+    if (msg.act === "wait") {
+      if (npc.followerOf !== id) { ack(false); return; }
+      npc.wait = !npc.wait;
+      saveGameSoon();
+      ack(true, { wait: npc.wait });
+      return;
+    }
+    ack(false);
+  }
+  function hostNPCInv(id, g, msg) {
+    var npc = npcById(msg.id);
+    if (!npc || !msg.inv || typeof msg.inv !== "object") return;
+    if (npcFriendLevel(npc, id) < 5) return;
+    if (npc.followerOf !== id &&
+        coopGuestDist(g, npc.x, npc.z) > 7) return;
+    if (npc.state === "downed" || npc.car) return;
+    var inv = msg.inv;
+    npc.bag = ITEMS[inv.bag] && ITEMS[inv.bag].slot === "bag"
+      ? inv.bag : null;
+    npc.armor = ITEMS[inv.armor] && ITEMS[inv.armor].slot === "armor"
+      ? inv.armor : null;
+    npc.accessory = ITEMS[inv.accessory] &&
+        ITEMS[inv.accessory].slot === "accessory" ? inv.accessory : null;
+    npcSetCapacity(npc);
+    npc.slots = deserializeSlots(inv.slots, npcCapacity(npc));
+    npc.quiverArrows = Math.floor(
+      coopClamp(inv.quiverArrows, 0, QUIVER_CAP, 0));
+    npc.accessoryDur = Math.floor(coopClamp(inv.accessoryDur, 0, 3, 0));
+    npc.food = Math.floor(coopClamp(inv.food, 0, 99, npc.food));
+    npc.rawFood = Math.floor(coopClamp(inv.rawFood, 0, 99, npc.rawFood));
+    npc.cookedFood = Math.floor(
+      coopClamp(inv.cookedFood, 0, 99, npc.cookedFood));
+    npc.bandages = Math.floor(coopClamp(inv.bandages, 0, 99, npc.bandages));
+    npc.hasPistol = !!inv.hasPistol;
+    npc.mag = Math.floor(coopClamp(inv.mag, 0, 6, 0));
+    npc.hasShotgun = !!inv.hasShotgun;
+    npc.shellMag = Math.floor(coopClamp(inv.shellMag, 0, 4, 0));
+    npc.hasBow = !!inv.hasBow;
+    npcSyncGearVisual(npc);
+    saveGameSoon();
+  }
+  function guestNPCAck(msg) {
+    var npc = npcById(msg.id);
+    if (!npc) return;
+    if (msg.act === "food") {
+      if (msg.ok) {
+        var kind = msg.kind === "cookedFood" ? "cookedFood" : "food";
+        if (G[kind] > 0) G[kind]--;
+        else if (G.food > 0) G.food--;
+        else if (G.cookedFood > 0) G.cookedFood--;
+        var note = "";
+        if (msg.reward && ITEMS[msg.reward.id]) {
+          var gain = addItemOrDrop(msg.reward.id,
+            Math.floor(coopClamp(msg.reward.qty, 1, 9, 1)));
+          note = " " + npc.name + " gives you " +
+            itemDef(msg.reward.id).name.toLowerCase() + " ×" +
+            msg.reward.qty + "." +
+            (gain.note ? " Bag full — " + gain.note + "." : "");
+        }
+        tone(480, 720, 0.14, "sine", 0.07);
+        toast(npc.name + " eats gratefully." + note);
+        updateHUD();
+      } else toast(npc.name + " can't take food right now");
+    } else if (msg.act === "revive") {
+      if (msg.ok) {
+        G.bandages = Math.max(0, G.bandages - NPC_REVIVE_BANDAGES);
+        tone(520, 780, 0.16, "sine", 0.08);
+        toast(npc.name + " is back on their feet. Friendship up.");
+        updateHUD();
+      } else toast(npc.name + " couldn't be revived — too far, or already up");
+    } else if (msg.act === "recruit") {
+      toast(msg.ok
+        ? npc.name + " is following you now. (No petting. That would be weird.)"
+        : npc.name + " can't follow right now — Friendship Lv3, and one companion at a time");
+    } else if (msg.act === "part") {
+      toast(msg.ok
+        ? npc.name + " returns to roaming — gear, levels and friendship kept"
+        : npc.name + " isn't following you");
+    } else if (msg.act === "wait") {
+      if (msg.ok) toast(msg.wait
+        ? npc.name + " will wait here."
+        : npc.name + " falls in behind you.");
+    }
+    if (dialogueOpen && dialogueTarget &&
+        dialogueTarget.type === "npc" && dialogueTarget.npc === npc)
+      renderNPCDialogue();
+  }
+
   function coopHostHandle(id, msg) {
     var g = COOP.guests[id];
     if (!g || !msg || typeof msg.t !== "string") return;
@@ -17159,7 +20229,10 @@
     }
     if (msg.t === "claim") {
       var cc = cars[msg.car];
-      if (!cc) return;
+      if (!cc || cc.npcDriver) {
+        coopSendTo(id, { t: "deny", car: msg.car });
+        return;
+      }
       if (COOP.drivers[msg.car] && COOP.drivers[msg.car] !== id) {
         coopSendTo(id, { t: "deny", car: msg.car });
         return;
@@ -17180,8 +20253,11 @@
       var rc = cars[msg.car];
       if (!rc || coopSeatCapacity(rc) < 2) return;
       var riders = COOP.passengers[msg.car] || [];
+      var npcAboard = NPCS.filter(function (n) {
+        return n.rideCar === rc;
+      }).length;
       if (riders.indexOf(id) < 0 &&
-          riders.length < coopSeatCapacity(rc) - 1 &&
+          riders.length + npcAboard < coopSeatCapacity(rc) - 1 &&
           coopGuestDist(g, rc.x, rc.z) < 10) {
         riders.push(id);
         COOP.passengers[msg.car] = riders;
@@ -17271,6 +20347,8 @@
     if (msg.t === "snare") { hostSnareAction(id, g, msg); return; }
     if (msg.t === "rack") { hostRackAction(id, g, msg); return; }
     if (msg.t === "box") { hostBoxAction(id, g, msg); return; }
+    if (msg.t === "npc") { hostNPCAction(id, g, msg); return; }
+    if (msg.t === "npcInv") { hostNPCInv(id, g, msg); return; }
     if (msg.t === "bye") coopHostDropGuest(id, true);
   }
 
@@ -17319,6 +20397,7 @@
     if (msg.t === "questAck") { guestQuestAck(msg); return; }
     if (msg.t === "snareAck") { guestSnareAck(msg); return; }
     if (msg.t === "rackAck") { guestRackAck(msg); return; }
+    if (msg.t === "npcAck") { guestNPCAck(msg); return; }
     if (msg.t === "toast") toast(String(msg.msg || "").slice(0, 140));
   }
 
@@ -17439,6 +20518,18 @@
     delete COOP.guests[id];
     coopRemoveRemote(id);
     coopFreeSeats(id);
+    NPCS.forEach(function (n) {
+      if (n.followerOf === id) {
+        n.followerOf = null;
+        n.wait = false;
+        if (n.rideCar) npcExitVehicle(n, true);
+        n.state = "roam";
+        n.waypoints = [];
+        n.dwell = 5;
+        npcSyncBar(n);
+        toast(n.name + " returns to roaming — gear and friendship kept");
+      }
+    });
     try { g.conn.close(); } catch (e) {}
     if (!quiet) {
       toast(g.name + " left the party — rejoin with the same name to " +
@@ -17944,6 +21035,30 @@
     coopExitPassenger: coopExitPassenger,
     coopMakeCode: coopMakeCode, coopCleanName: coopCleanName,
     QUEST: QUEST, MARA: MARA, SNARES: SNARES,
+    NPCS: NPCS, npcById: npcById,
+    getFollower: function () { return FOLLOWER; },
+    npcFriendLevel: npcFriendLevel, npcFriendXP: npcFriendXP,
+    npcHearts: npcHearts, addFriendship: addFriendship,
+    recruitNPC: recruitNPC, partWaysNPC: partWaysNPC,
+    switchToBiscuit: switchToBiscuit,
+    damageNPC: damageNPC, reviveNPC: reviveNPC,
+    reviveNPCAction: reviveNPCAction,
+    giveFoodToNPC: giveFoodToNPC, npcFoodReward: npcFoodReward,
+    npcChooseWeapon: npcChooseWeapon,
+    openNPCDialogue: openNPCDialogue, openDogDialogue: openDogDialogue,
+    closeDialogue: closeDialogue,
+    renderNPCDialogue: renderNPCDialogue,
+    npcGiveSlot: npcGiveSlot, npcTakeSlot: npcTakeSlot,
+    npcEquipAt: npcEquipAt, npcUnequip: npcUnequip,
+    npcGiveWeapon: npcGiveWeapon, npcTakeWeapon: npcTakeWeapon,
+    updatePhase14: updatePhase14, updateNPCs: updateNPCs,
+    npcStartDriveTrip: npcStartDriveTrip,
+    dropOverflow: dropOverflow, addItemOrDrop: addItemOrDrop,
+    gainFoodOrDrop: gainFoodOrDrop,
+    DROP_DESPAWN_MS: DROP_DESPAWN_MS,
+    NPC_REVIVE_BANDAGES: NPC_REVIVE_BANDAGES,
+    NPC_DOWNED_SECONDS: NPC_DOWNED_SECONDS,
+    NPC_FRIEND_XP: NPC_FRIEND_XP,
     openMaraDialogue: openMaraDialogue, closeMaraDialogue: closeMaraDialogue,
     acceptQuest: acceptQuest, giveBandages: giveBandages,
     questObjectiveText: questObjectiveText,
