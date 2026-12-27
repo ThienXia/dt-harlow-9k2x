@@ -58,8 +58,18 @@
   }
 
   /* HUD: vitals + pack always; skills/ammo/dog collapse behind the
-     toggle (collapsed by default everywhere — no wall of text) */
-  #hud { top: max(10px, env(safe-area-inset-top, 0px)); left: 12px; width: 212px; padding: 8px 11px 8px; }
+     toggle (collapsed by default everywhere — no wall of text).
+     Vitals, party and the quest objective live in ONE left column
+     stack: each pill takes the height it needs (vehicle line,
+     expanded details, party rows) and the next one flows below it,
+     so co-op pills can never overlap each other at any width. */
+  #hudStack {
+    position: fixed; z-index: 6; pointer-events: none;
+    top: max(10px, env(safe-area-inset-top, 0px)); left: 12px;
+    width: 212px; display: flex; flex-direction: column; gap: 6px;
+  }
+  #hudStack > .chip { position: static; width: auto; }
+  #hud { padding: 8px 11px 8px; }
   #hudHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #hud .danger { font-size: 12.5px; font-weight: 750; letter-spacing: .03em; color: #ffd9a8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #hud .danger b { color: #ff8a5c; }
@@ -216,31 +226,24 @@
   .coopBtn:disabled { opacity: .45; cursor: default; }
   #coopStatus { font-size: 12px; font-weight: 650; line-height: 1.45; color: #ffe9c9; margin: 0 2px 8px; }
   #coopStatus b { color: #ffd166; letter-spacing: .14em; }
-  #partyHud {
-    left: 12px; top: calc(max(10px, env(safe-area-inset-top, 0px)) + 132px);
-    width: 212px; padding: 7px 11px; display: none;
-  }
-  #partyHud .partyTitle { font-size: 10.5px; font-weight: 800; letter-spacing: .07em; color: #ffd9a8; text-transform: uppercase; margin-bottom: 4px; }
-  .partyRow { display: flex; align-items: center; gap: 7px; margin-top: 3px; font-size: 11.5px; font-weight: 700; color: #fff7ea; }
+  /* party pill: second row of the HUD stack, compact */
+  #partyHud { padding: 6px 11px 7px; display: none; }
+  #partyHud .partyTitle { font-size: 10.5px; font-weight: 800; letter-spacing: .07em; color: #ffd9a8; text-transform: uppercase; margin-bottom: 2px; }
+  .partyRow { display: flex; align-items: center; gap: 7px; margin-top: 2px; font-size: 11.5px; font-weight: 700; color: #fff7ea; }
   .partyDot { width: 10px; height: 10px; border-radius: 50%; flex: none; border: 1.5px solid rgba(255,247,234,.85); }
   .partyName { flex: 0 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 86px; }
   .partyBar { flex: 1; height: 7px; border-radius: 4px; background: rgba(255,240,214,.16); overflow: hidden; }
   .partyFill { height: 100%; background: #7ec850; border-radius: 4px; }
   .partyFill.low { background: #e4572e; }
   .partyTag { flex: none; font-size: 10px; font-weight: 800; color: #ffd166; }
-  @media (max-width: 640px) {
-    #partyHud { left: 10px; width: 192px; top: calc(max(10px, env(safe-area-inset-top, 0px)) + 124px); }
-  }
   #newGameBtn.confirm small { color: #ffe9c9; }
 
-  /* Phase 13: quest objective pill + Mara dialogue */
+  /* Phase 13: quest objective pill (third row of the HUD stack,
+     under vitals + party — never floating over them) + Mara dialogue */
   #objective {
-    left: 50%; transform: translateX(-50%);
-    top: max(10px, env(safe-area-inset-top, 0px));
-    padding: 7px 14px; border-radius: 999px; display: none;
-    font-size: 12.5px; font-weight: 750; color: #ffe9c9;
-    border-color: rgba(255, 209, 102, .65); text-align: center;
-    max-width: min(520px, 62vw); z-index: 8;
+    padding: 6px 11px; display: none;
+    font-size: 11.5px; font-weight: 750; line-height: 1.35; color: #ffe9c9;
+    border-color: rgba(255, 209, 102, .65);
   }
   #objective b { color: #ffd166; }
   #dialogue {
@@ -273,8 +276,7 @@
     color: #fff7ea; font-size: 17px; line-height: 1;
   }
   @media (max-width: 640px) {
-    #objective { max-width: 46vw; font-size: 11px; padding: 6px 10px;
-      top: calc(max(10px, env(safe-area-inset-top, 0px)) + 52px); }
+    #objective { font-size: 11px; padding: 6px 10px; }
     #dialogue { bottom: calc(202px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); }
     #dlgPortrait { width: 62px; height: 76px; }
     #dlgText { font-size: 12.5px; }
@@ -556,7 +558,9 @@
     #controls { right: 10px; }
     #controls button { min-height: 36px; padding: 0 10px; font-size: 12px; }
     #hint, #fps { display: none; }
-    #hud { top: max(10px, env(safe-area-inset-top, 0px)); left: 10px; width: 192px; padding: 7px 10px; }
+    #hudStack { left: 10px; width: min(192px, 54vw); gap: 5px; }
+    #hud { padding: 7px 10px; }
+    #partyHud { padding: 5px 10px 6px; }
     #hud .danger { font-size: 11.5px; }
     #invLine, #matLine { font-size: 10.5px; }
     #mapStack { top: 56px; right: 10px; }
@@ -595,6 +599,7 @@
 <body>
 <canvas id="scene" aria-label="Walkable 3D street prototype built with Three.js"></canvas>
 
+<div id="hudStack">
 <div class="chip" id="hud" aria-label="Survival status">
   <div id="hudHead">
     <div class="danger" id="dangerLine">Danger <b>1</b> · Afternoon</div>
@@ -614,6 +619,7 @@
 
 <div class="chip" id="partyHud" aria-label="Co-op party"></div>
 <div class="chip" id="objective" role="status" aria-label="Quest objective"></div>
+</div>
 <div id="dialogue" hidden role="dialog" aria-label="Talking with Mara">
   <canvas id="dlgPortrait" width="152" height="184" aria-hidden="true"></canvas>
   <div id="dlgMain">
@@ -5010,6 +5016,10 @@
       }
     });
     syncCounts();
+    /* guest paid out of shared storage: tell the host, or the next
+       snapshot resurrects the spent materials */
+    if (fromStorage > 0 && COOP && COOP.mode === "guest")
+      coopSyncStorageList(nearbyStorageBoxes());
     return fromStorage;
   }
   function storagePaidNote(fromStorage) {
@@ -5207,7 +5217,10 @@
         ? performance.now() + Math.min(SALVAGE_DESPAWN_MS,
             Math.max(1000, opts.despawnInMs || SALVAGE_DESPAWN_MS))
         : 0,
-      warned: false
+      warned: false,
+      /* co-op reconcile grace: a box a guest just placed locally
+         survives a few snapshots until the host echo arrives */
+      bornAt: typeof elapsed !== "undefined" ? elapsed : 0
     };
     g.userData.storageBox = boxObj;
     storageBoxes.push(boxObj);
@@ -5247,6 +5260,9 @@
     INV.slots[index] = null;
     var angle = Math.round((P.angle + Math.PI) / (Math.PI / 2)) * (Math.PI / 2);
     spawnStorageBox(x, z, angle);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "box", act: "place", x: x, z: z, angle: angle,
+                 kind: "crafted" });
     spawnChips(x, 0.8, z, 6);
     tone(190, 120, 0.09, "square", 0.1);
     tone(520, 760, 0.12, "sine", 0.06, 0.13);
@@ -5265,7 +5281,10 @@
     }
     if (boxUsed(boxObj) > 0) { toast("Empty the box before picking it up"); return false; }
     if (!canAddItem("storageBox", 1)) { bagFullToast(); return false; }
+    var bx = boxObj.x, bz = boxObj.z;
     removeStorageBox(boxObj);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "box", act: "pickup", x: bx, z: bz });
     addItem("storageBox", 1);
     toast("Storage box back in your bag");
     closeInvPanel();
@@ -5277,11 +5296,15 @@
      crates clearing away once emptied */
   function updateSalvageCrates() {
     var now = performance.now();
+    /* co-op guest: the host owns crate lifetime — despawn/emptied
+       removal arrives in the snapshot (coopApplyBoxes); locally we
+       only run the countdown + warning below */
+    var guest = COOP && COOP.mode === "guest";
     for (var i = storageBoxes.length - 1; i >= 0; i--) {
       var b = storageBoxes[i];
       if (!isTakeOnlyCrate(b)) continue;
       var used = boxUsed(b);
-      if (b.kind === "salvage" && b.despawnAt && now >= b.despawnAt) {
+      if (!guest && b.kind === "salvage" && b.despawnAt && now >= b.despawnAt) {
         var panelOpen = typeof invUI !== "undefined" && invUI.open &&
           invUI.box === b;
         removeStorageBox(b);
@@ -5293,7 +5316,7 @@
         saveGame();
         continue;
       }
-      if (used === 0) {
+      if (!guest && used === 0) {
         var wasOpen = typeof invUI !== "undefined" && invUI.open &&
           invUI.box === b;
         removeStorageBox(b);
@@ -5356,6 +5379,9 @@
       tone(240, 190, 0.1, "square", 0.05);
       return false;
     }
+    /* guest: destination contents changed too — sync them now, the
+       crate itself syncs when its panel closes */
+    if (COOP && COOP.mode === "guest") coopSyncStorageList(dests);
     tone(480, 640, 0.08, "sine", 0.05);
     toast("Moved ×" + moved + " to the " + destLabel +
       (boxUsed(crate) > 0 ? " — the rest is still in the crate" : ""));
@@ -6050,6 +6076,9 @@
         boxItems[i] = it;
       });
       spawnStorageBox(cx, cz, 0, boxItems, { kind: "salvage" });
+      if (COOP && COOP.mode === "guest")
+        coopSend({ t: "box", act: "place", x: cx, z: cz, angle: 0,
+                   kind: "salvage", items: serializeSlots(boxItems) });
     }
     addItem("metal", y.metal);
     if (y.springs > 0) addItem("springs", y.springs);
@@ -6584,6 +6613,11 @@
   function closeInvPanel() {
     if (COOP && COOP.mode === "guest" && invUI.car)
       coopSendTrunk(invUI.car);
+    /* guest box transfers sync on close, same as trunks; a box
+       just picked up is already gone locally (pickup msg sent) */
+    if (COOP && COOP.mode === "guest" && invUI.mode === "box" &&
+        invUI.box && storageBoxes.indexOf(invUI.box) >= 0)
+      coopSendBoxItems(invUI.box);
     if (invUI.open) guardMenuTap();
     if (invUI.car && invUI.car.trunkPivot && drivingCar !== invUI.car)
       invUI.car.trunkPivot.rotation.z = 0;
@@ -16502,6 +16536,108 @@
                locked: !!car.locked, access: car.access.slice(),
                fuel: car.fuel, hp: car.hp });
   }
+  /* storage boxes/crates: host owns the set + contents (snapshot
+     "boxes"); guests place/pick up/transfer through messages,
+     exactly like campfires, racks and snares. Without this a
+     guest never saw the host's wooden box at all. */
+  function coopSendBoxItems(boxObj) {
+    coopSend({ t: "box", act: "items", x: boxObj.x, z: boxObj.z,
+               items: serializeSlots(boxObj.items) });
+  }
+  /* sync a mixed list of nearby storage (boxes + trunk containers)
+     after a guest craft payment or crate move changed contents */
+  function coopSyncStorageList(list) {
+    (list || []).forEach(function (b) {
+      if (storageBoxes.indexOf(b) >= 0) { coopSendBoxItems(b); return; }
+      cars.forEach(function (c) {
+        if (c.trunkContainer === b) coopSendTrunk(c);
+      });
+    });
+  }
+  /* guest: reconcile boxes/crates from the host snapshot
+     [x, z, angle, kindCode, items, despawnInSec]
+     kindCode 0 crafted · 1 salvage · 2 overflow. Late joiners get
+     every placed box in their first snapshot. */
+  function coopApplyBoxes(list) {
+    if (!Array.isArray(list)) return;
+    var matched = [];
+    list.slice(0, 40).forEach(function (bs) {
+      if (!Array.isArray(bs)) return;
+      var x = coopClamp(bs[0], BOUNDS.minX, BOUNDS.maxX, 0);
+      var z = coopClamp(bs[1], BOUNDS.minZ, BOUNDS.maxZ, 0);
+      var kind = bs[3] === 1 ? "salvage" : bs[3] === 2 ? "overflow" : "crafted";
+      var found = null;
+      storageBoxes.forEach(function (b) {
+        if (matched.indexOf(b) < 0 && b.kind === kind &&
+            Math.hypot(b.x - x, b.z - z) < 1.6) found = b;
+      });
+      var items = deserializeSlots(bs[4], STORAGE_SLOTS);
+      if (!found) {
+        found = spawnStorageBox(x, z, coopClamp(bs[2], -7, 7, 0), items,
+          { kind: kind,
+            despawnInMs: kind === "salvage"
+              ? Math.max(1000, coopClamp(bs[5], 0, 300, 120) * 1000) : 0 });
+      } else {
+        found.x = x; found.z = z;
+        found.angle = coopClamp(bs[2], -7, 7, found.angle);
+        found.group.position.set(x, 0, z);
+        found.group.rotation.y = found.angle;
+        if (found.collider) {
+          found.collider.x = x; found.collider.z = z;
+        }
+        /* mid-transfer in the open panel: my contents win until
+           close syncs them (same rule as trunks) */
+        if (!(invUI.open && invUI.box === found))
+          found.items = items;
+        if (kind === "salvage" && typeof bs[5] === "number")
+          found.despawnAt = performance.now() +
+            Math.max(0, coopClamp(bs[5], 0, 300, 0)) * 1000;
+      }
+      matched.push(found);
+    });
+    for (var i = storageBoxes.length - 1; i >= 0; i--) {
+      var b2 = storageBoxes[i];
+      if (matched.indexOf(b2) < 0 &&
+          elapsed - (b2.bornAt || 0) > 3) {
+        if (invUI.open && invUI.box === b2) closeInvPanel();
+        removeStorageBox(b2);
+      }
+    }
+  }
+  /* host side of guest box actions */
+  function hostBoxAction(id, g, msg) {
+    var x = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
+    var z = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
+    if (coopGuestDist(g, x, z) > 14) return;
+    var kind = msg.kind === "salvage" || msg.kind === "overflow"
+      ? msg.kind : "crafted";
+    var boxObj = null;
+    storageBoxes.forEach(function (b) {
+      if (Math.hypot(b.x - x, b.z - z) < 1.6) boxObj = b;
+    });
+    if (msg.act === "place") {
+      if (boxObj || storageBoxes.length >= 40) return;
+      /* crafted boxes are placed empty; only take-only crates
+         arrive carrying contents (salvage from a dismantle) */
+      var items = kind === "crafted" ? null
+        : deserializeSlots(msg.items, STORAGE_SLOTS);
+      spawnStorageBox(x, z, coopClamp(msg.angle, -7, 7, 0), items,
+        { kind: kind });
+      toast(g.name + (kind === "crafted"
+        ? " placed a wooden storage box"
+        : " left a salvage crate — grab the gear before it despawns"));
+      saveGame();
+    } else if (msg.act === "items") {
+      if (!boxObj) return;
+      boxObj.items = deserializeSlots(msg.items, STORAGE_SLOTS);
+      saveGame();
+    } else if (msg.act === "pickup") {
+      if (!boxObj || isTakeOnlyCrate(boxObj) || boxUsed(boxObj) > 0) return;
+      removeStorageBox(boxObj);
+      toast(g.name + " picked up a storage box");
+      saveGame();
+    }
+  }
 
   /* ---------- Biscuit: guest asks, host decides ---------- */
   function coopGuestPet() {
@@ -16656,6 +16792,17 @@
         return [Math.round(r.x * 100) / 100, Math.round(r.z * 100) / 100,
                 Math.round(r.angle * 100) / 100, r.ready || 0,
                 r.drying.map(function (t) { return Math.round(t); })];
+      }),
+      /* placed storage: crafted wooden boxes + salvage/recovered
+         crates, contents included — guests render + use them */
+      boxes: storageBoxes.map(function (b) {
+        return [Math.round(b.x * 100) / 100, Math.round(b.z * 100) / 100,
+                Math.round(b.angle * 100) / 100,
+                b.kind === "salvage" ? 1 : b.kind === "overflow" ? 2 : 0,
+                serializeSlots(b.items),
+                b.kind === "salvage" && b.despawnAt
+                  ? Math.max(0, Math.round(
+                      (b.despawnAt - performance.now()) / 1000)) : 0];
       })
     };
   }
@@ -16843,6 +16990,7 @@
     }
     if (Array.isArray(snap.snares)) coopApplySnares(snap.snares);
     if (Array.isArray(snap.racks)) coopApplyRacks(snap.racks);
+    if (Array.isArray(snap.boxes)) coopApplyBoxes(snap.boxes);
     /* campfires reconcile */
     if (Array.isArray(snap.fires)) {
       var matched = [];
@@ -17122,6 +17270,7 @@
     if (msg.t === "quest") { hostQuestAction(id, g, msg); return; }
     if (msg.t === "snare") { hostSnareAction(id, g, msg); return; }
     if (msg.t === "rack") { hostRackAction(id, g, msg); return; }
+    if (msg.t === "box") { hostBoxAction(id, g, msg); return; }
     if (msg.t === "bye") coopHostDropGuest(id, true);
   }
 
@@ -17814,6 +17963,8 @@
     rackLoad: rackLoad, updateDryingRacks: updateDryingRacks,
     hostRackAction: hostRackAction, guestRackAck: guestRackAck,
     coopApplyRacks: coopApplyRacks, coopApplySnares: coopApplySnares,
+    coopApplyBoxes: coopApplyBoxes, hostBoxAction: hostBoxAction,
+    coopSendBoxItems: coopSendBoxItems,
     armorDamageMul: armorDamageMul, containers: containers,
     limbs: limbs, dialogueOpen: function () { return dialogueOpen; }
   };
