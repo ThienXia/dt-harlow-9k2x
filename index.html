@@ -492,6 +492,40 @@
     .invSlot small { font-size: 9.5px; }
     #dock button { min-width: 68px; padding: 0 11px; }
   }
+  /* Phase 15 build mode: player-invoked only, never auto-opens.
+     Piece picker wraps (no sideways scroll) and sits above the
+     dock so joystick + axe stay reachable on phones. */
+  #buildBar {
+    position: fixed; z-index: 12; left: 50%; transform: translateX(-50%);
+    bottom: calc(208px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    width: min(580px, 96vw); padding: 9px 10px; border-radius: 16px;
+    background: rgba(24, 30, 38, .9); border: 1px solid rgba(255, 209, 102, .55);
+    box-shadow: 0 14px 40px rgba(10, 14, 20, .55);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  #buildBar[hidden] { display: none; }
+  #buildHead { display: flex; align-items: baseline; gap: 8px; margin: 0 2px 7px; }
+  #buildTitle { font-size: 13px; font-weight: 850; letter-spacing: .04em; color: #ffd9a8; white-space: nowrap; }
+  #buildInfo { flex: 1; font-size: 11.5px; line-height: 1.3; color: #f3ddba; font-variant-numeric: tabular-nums; }
+  #buildPieces { display: flex; flex-wrap: wrap; gap: 5px; }
+  #buildPieces button, #buildControls button {
+    min-height: 38px; padding: 5px 9px; border-radius: 10px; cursor: pointer;
+    border: 1px solid rgba(255, 240, 214, .3); background: rgba(255, 240, 214, .07);
+    color: #fff7ea; font-size: 11.5px; font-weight: 750; line-height: 1.15;
+  }
+  #buildPieces button small { display: block; font-size: 9.5px; font-weight: 650; color: #f3ddba; }
+  #buildPieces button.sel { background: #e4572e; border-color: #ffb59d; }
+  #buildPieces button.sel small { color: #ffe9c9; }
+  #buildPieces button:disabled { opacity: .42; cursor: default; }
+  #buildControls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  #buildControls button { flex: 1 1 auto; min-height: 44px; font-size: 12.5px; }
+  #buildPlaceBtn { background: #3f7d2e; border-color: #9fd07e; flex: 2 1 auto; }
+  #buildPlaceBtn:disabled { opacity: .45; cursor: default; }
+  @media (max-width: 640px) {
+    #buildBar { bottom: calc(196px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); padding: 8px; }
+    #buildPieces button { min-height: 36px; padding: 4px 7px; font-size: 11px; }
+    #buildInfo { font-size: 11px; }
+  }
   #drawBar {
     position: fixed; z-index: 7; left: 50%; transform: translateX(-50%);
     bottom: calc(362px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
@@ -651,7 +685,7 @@
   <button id="viewBtn" type="button">View: Tilt</button>
 </div>
 
-<div class="chip" id="hint"><b>WASD</b> move · <b>Space</b> attack (hold = draw bow) · <b>1–4</b> weapons · <b>R</b> reload · <b>E</b> use · <b>I</b> inventory · <b>Gear menu</b> builds campfire/workbench/drying rack · <b>F</b> eat · <b>Q</b> heal</div>
+<div class="chip" id="hint"><b>WASD</b> move · <b>Space</b> attack (hold = draw bow) · <b>1–4</b> weapons · <b>R</b> reload · <b>E</b> use · <b>I</b> inventory · <b>Gear menu</b> builds campfire/workbench/drying rack + base · <b>F</b> eat · <b>Q</b> heal</div>
 <div class="chip" id="fps">— fps</div>
 <div class="chip" id="cue"></div>
 <div class="chip" id="toast" role="status"></div>
@@ -679,6 +713,7 @@
   <button id="fireBtn" type="button" hidden>FIRE</button>
   <button id="rackBtn" type="button" hidden>RACK</button>
   <button id="boxBtn" type="button" hidden>BOX</button>
+  <button id="baseBtn" type="button" hidden>BUILD</button>
 </div>
 
 <button id="vehicleBtn" type="button" hidden aria-label="Vehicle options">
@@ -690,6 +725,16 @@
   <span class="lockBadge" aria-hidden="true">!</span>
 </button>
 
+<div id="buildBar" hidden role="dialog" aria-label="Base building">
+  <div id="buildHead"><span id="buildTitle">BUILD</span><span id="buildInfo"></span></div>
+  <div id="buildPieces"></div>
+  <div id="buildControls">
+    <button id="buildRotateBtn" type="button">Rotate ⟳</button>
+    <button id="buildLevelBtn" type="button">Level: Ground</button>
+    <button id="buildPlaceBtn" type="button">Build</button>
+    <button id="buildDoneBtn" type="button">Done</button>
+  </div>
+</div>
 <div id="actionMenu" hidden role="dialog" aria-label="Crafting menu">
   <div id="menuHead">
     <span id="menuTitle">Craft</span>
@@ -734,6 +779,7 @@
   <button id="buildFireBtn" class="settingsAction" type="button">Build campfire<small>2 logs or 4 planks</small></button>
   <button id="buildBenchBtn" class="settingsAction" type="button">Build workbench<small>2 logs or 4 planks</small></button>
   <button id="buildRackBtn" class="settingsAction" type="button">Build drying rack<small>3 logs + 6 planks · dry rabbit hides into leather</small></button>
+  <button id="buildBaseBtn" class="settingsAction" type="button">Base building<small>claim a home (4 planks + 2 cloth), then walls, doors, bed &amp; more</small></button>
   <div class="settingsLabel">Sound</div>
   <button id="ambienceBtn" class="settingsAction" type="button">Ambience: Low<small>wind, birds by day, crickets &amp; owls by night — muffled indoors</small></button>
   <div class="settingsLabel">Graphics</div>
@@ -1106,6 +1152,11 @@
   var FOLLOWER = "dog";
   var savedNPCs = null;   /* restored once the NPC builder exists */
   var dialogueTarget = null; /* {type:"mara"} | {type:"npc",npc} | {type:"dog"} */
+  /* Phase 15 base building, declared early so save/load (mid-file)
+     can restore it; meshes + brains build further down. */
+  var BASE = null;        /* claim state, built in the Phase 15 section */
+  var BASE_PIECES = [];   /* placed pieces {type,gx,gz,rot,level,tier,hp,...} */
+  var savedBase = null;   /* restored once the base builder exists */
 
   /* ---------------- ground, road, sidewalks ---------------- */
   var world = new THREE.Group(); scene.add(world);
@@ -4187,6 +4238,12 @@
 
   /* shared collision test (player + zombies) */
   function groundYAt(x, z) {
+    if (typeof baseGroundYAt === "function") {
+      /* foundation only: zombies/NPCs/Biscuit never climb to the
+         upper floor (the player uses playerGroundY) */
+      var by = baseGroundYAt(x, z, false);
+      if (by != null && by <= 0.2) return by;
+    }
     if (zoneOf(x, z)) return 0.06;                                   /* interior floor */
     if (x > 14.6 && x < 19.4 && z > -6.1 && z < -4.0) return 0.46;  /* house porch deck */
     return 0;
@@ -4209,10 +4266,16 @@
      vehicle-vs-vehicle is resolved separately with push-out so a
      driven car can slide along / nudge a parked one instead of
      wedging against it */
-  function staticBlocked(nx, nz, r) {
+  function colliderAtHeight(b, bodyY) {
+    if (b.y0 == null) return true;
+    var y = bodyY || 0;
+    return y + 0.4 >= b.y0 && y <= (b.y1 == null ? b.y0 + 2.6 : b.y1) - 0.3;
+  }
+  function staticBlocked(nx, nz, r, bodyY) {
     if (nx < BOUNDS.minX || nx > BOUNDS.maxX || nz < BOUNDS.minZ || nz > BOUNDS.maxZ) return true;
     for (var i = 0; i < boxColliders.length; i++) {
       var b = boxColliders[i];
+      if (!colliderAtHeight(b, bodyY)) continue;
       var cx = Math.max(b.minX, Math.min(nx, b.maxX));
       var cz = Math.max(b.minZ, Math.min(nz, b.maxZ));
       var ddx = nx - cx, ddz = nz - cz;
@@ -4225,8 +4288,8 @@
     }
     return false;
   }
-  function isBlocked(nx, nz, r, ignoreCar) {
-    if (staticBlocked(nx, nz, r)) return true;
+  function isBlocked(nx, nz, r, ignoreCar, bodyY) {
+    if (staticBlocked(nx, nz, r, bodyY)) return true;
     for (var k = 0; k < cars.length; k++) {
       if (cars[k] === ignoreCar) continue;
       if (carBlocksPoint(cars[k], nx, nz, r)) return true;
@@ -4240,6 +4303,7 @@
     if (nx < BOUNDS.minX || nx > BOUNDS.maxX || nz < BOUNDS.minZ || nz > BOUNDS.maxZ) worst = r + 1;
     for (var i = 0; i < boxColliders.length; i++) {
       var b = boxColliders[i];
+      if (!colliderAtHeight(b, 0)) continue;
       var cx = Math.max(b.minX, Math.min(nx, b.maxX));
       var cz = Math.max(b.minZ, Math.min(nz, b.maxZ));
       var ddx = nx - cx, ddz = nz - cz;
@@ -4267,8 +4331,8 @@
      clear, so a wall can never be crossed; bodies that a swinging
      door or regrowing tree overlaps are pushed out by resolveOverlap
      instead of being allowed to wander while embedded. */
-  function canStepTo(fromX, fromZ, toX, toZ, r) {
-    return !isBlocked(toX, toZ, r);
+  function canStepTo(fromX, fromZ, toX, toZ, r, bodyY) {
+    return !isBlocked(toX, toZ, r, null, bodyY);
   }
   /* Push a body out of static colliders along the shallowest axis.
      Only ever needed when a collider moved onto the body (door panel
@@ -4278,6 +4342,7 @@
       var moved = false;
       for (var i = 0; i < boxColliders.length; i++) {
         var b = boxColliders[i];
+        if (!colliderAtHeight(b, body.baseY || 0)) continue;
         var cx = Math.max(b.minX, Math.min(body.x, b.maxX));
         var cz = Math.max(b.minZ, Math.min(body.z, b.maxZ));
         var ddx = body.x - cx, ddz = body.z - cz;
@@ -4732,7 +4797,7 @@
     shootCd: 0, reloadT: 0, reloadKind: "pistol", recoilT: 0, aimT: 0, warmToastAt: -99,
     logs: 0, planks: 0, metal: 0, springs: 0,
     cloth: 0, hide: 0, leather: 0,
-    meleeXP: 0, woodXP: 0, mechanicXP: 0, hunterXP: 0, day: 1,
+    meleeXP: 0, woodXP: 0, mechanicXP: 0, hunterXP: 0, builderXP: 0, day: 1,
     barricadeToastAt: -9,
     dead: false, danger: 1, label: "Afternoon",
     seenSpecials: { runner: false, brute: false, screamer: false },
@@ -6491,7 +6556,7 @@
             : "Bag — Day " + G.day;
     var twoHand = twoHandedCarried();
     invSubEl.textContent = invUI.mode === "perks"
-      ? "1 point per skill level-up (Melee · Woodcutting · Shooting · " +
+      ? "1 point per skill level-up (Melee · Woodcutting · Shooting · Builder · " +
         "Mechanic · Hunter), earned " + perkPointsEarned() + " so far · respec " +
         "at the workbench for " + RESPEC_METAL + " metal"
       : (trunkMode
@@ -6884,10 +6949,18 @@
   function drySeconds(lv) {
     return Math.max(28, 90 * Math.pow(0.88, Math.max(0, (lv || 1) - 1)));
   }
+  function builderLevel() { return skillLevel(G.builderXP || 0); }
+  function builderBenefitText(lv) {
+    lv = lv || builderLevel();
+    return "pieces +" + Math.round((Math.pow(1.08, lv - 1) - 1) * 100) +
+      "% HP · repairs +" + (lv - 1) * 10 + "%";
+  }
   function addXP(kind, amt) {
     var key = kind === "melee" ? "meleeXP" : kind === "shoot" ? "shootXP"
       : kind === "mechanic" ? "mechanicXP"
-      : kind === "hunter" ? "hunterXP" : "woodXP";
+      : kind === "hunter" ? "hunterXP"
+      : kind === "builder" ? "builderXP" : "woodXP";
+    if (G[key] == null) G[key] = 0;
     var before = skillLevel(G[key]);
     G[key] += amt;
     var after = skillLevel(G[key]);
@@ -6906,6 +6979,8 @@
               Math.round(lockpickChance(after) * 100) + "% · repairs restore more."
             : kind === "hunter"
               ? "Hunter level " + after + "! " + hunterBenefitText(after)
+            : kind === "builder"
+              ? "Builder level " + after + "! " + builderBenefitText(after)
               : "Woodcutting level " + after + "! " + woodBenefitText(after)) + perkNote);
       tone(660, 660, 0.1, "sine", 0.08);
       tone(880, 880, 0.12, "sine", 0.08, 0.11);
@@ -6930,9 +7005,9 @@
     { id: "adrenaline", branch: "Fighter", name: "Adrenaline",
       desc: "Run 20% faster while health is under 35." },
     { id: "handy", branch: "Builder", name: "Handy",
-      desc: "Saw +1 plank, fletch +1 arrow, barricades cost 1 plank." },
+      desc: "Saw +1 plank, fletch +1 arrow, barricades cost 1 plank, base walls/floors/fences -1 plank." },
     { id: "reinforced", branch: "Builder", name: "Reinforced",
-      desc: "Barricades take a 4th layer." },
+      desc: "Barricades take a 4th layer; base pieces +25% HP." },
     { id: "salvager", branch: "Builder", name: "Salvager",
       desc: "Dismantling yields +2 metal; repairs restore more per metal." },
     { id: "lightSleeper", branch: "Survivor", name: "Light Sleeper",
@@ -6952,7 +7027,8 @@
   function perkPointsEarned() {
     return (skillLevel(G.meleeXP) - 1) + (skillLevel(G.woodXP) - 1) +
       (skillLevel(G.shootXP) - 1) + (skillLevel(G.mechanicXP) - 1) +
-      (skillLevel(G.hunterXP || 0) - 1);
+      (skillLevel(G.hunterXP || 0) - 1) +
+      (skillLevel(G.builderXP || 0) - 1);
   }
   function perkPointsSpent() {
     return PERKS.filter(function (pk) { return hasPerk(pk.id); }).length;
@@ -6967,7 +7043,7 @@
     if (!def || hasPerk(id)) return false;
     if (perkPointsAvailable() <= 0) {
       toast("No perk points — level any skill (Melee, Woodcutting, " +
-        "Shooting, Mechanic, Hunter) to earn one");
+        "Shooting, Mechanic, Hunter, Builder) to earn one");
       tone(240, 190, 0.1, "square", 0.05);
       return false;
     }
@@ -7073,7 +7149,10 @@
     try {
       syncCounts();
       var data = {
-        v: 14, day: G.day, mechanicXP: G.mechanicXP,
+        v: 15, day: G.day, mechanicXP: G.mechanicXP,
+        builderXP: G.builderXP || 0,
+        base: (typeof serializeBaseForSave === "function")
+          ? serializeBaseForSave() : null,
         hunterXP: G.hunterXP || 0,
         quest: { stage: QUEST.stage, kills: QUEST.kills, met: !!QUEST.met },
         snares: SNARES.map(function (sn) {
@@ -7110,7 +7189,7 @@
             downedT: Math.round(n.downedT || 0),
             friendship: n.friendship, met: n.met,
             followerOf: n.followerOf === "local" ? "local" : null,
-            wait: !!n.wait,
+            wait: !!n.wait, guardHome: !!n.guardHome,
             slots: serializeSlots(n.slots),
             bag: n.bag, armor: n.armor, accessory: n.accessory,
             quiverArrows: n.quiverArrows || 0,
@@ -7315,6 +7394,8 @@
       G.day = num(d.day, 1, 9999, 1);
       G.mechanicXP = num(d.mechanicXP, 0, 999999, 0);
       G.hunterXP = num(d.hunterXP, 0, 999999, 0);
+      G.builderXP = num(d.builderXP, 0, 999999, 0);
+      if (d.base && typeof d.base === "object") savedBase = d.base;
       if (d.seenSpecials && typeof d.seenSpecials === "object") {
         G.seenSpecials = {
           runner: !!d.seenSpecials.runner,
@@ -7517,6 +7598,15 @@
           "from dried rabbit hides). Mara has moved into the farmhouse and " +
           "tends the farm stand — she has work for you, and Biscuit adores her.";
       }
+      if ((Number(d.v) || 0) === 14 && !migrationToast) {
+        migrationToast = "Phase 15: base building — gear menu → Base building. " +
+          "Plant a claim flag (4 planks + 2 cloth) in a house or on open " +
+          "ground, then grid-build walls, windows, doors, floors, stairs, " +
+          "roofs and fences with a ghost preview. Upgrade wood → reinforced " +
+          "→ scrap, place a bed (respawn + sleep), a doghouse for Biscuit " +
+          "and a home post for your follower. Night raids scale with your " +
+          "base — barricade up, and don't fire guns at home after dusk.";
+      }
       if ((Number(d.v) || 0) === 13 && !migrationToast) {
         migrationToast = "Phase 14: roaming survivors — June, Silas and Rosa " +
           "walk the streets, defend themselves, and never loot. Feed them " +
@@ -7641,8 +7731,11 @@
       (G.mechanicXP > 0 || bestToolSet() || bestLockpick()
         ? " · Mech Lv" + skillLevel(G.mechanicXP) + " " + G.mechanicXP + "xp" : "") +
       ((G.hunterXP || 0) > 0 || G.hide > 0 || G.leather > 0
-        ? " · Hunt Lv" + hunterLevel() + " " + (G.hunterXP || 0) + "xp" : ""));
-    setText(woodLine, "Wood: " + woodBenefitText() +
+        ? " · Hunt Lv" + hunterLevel() + " " + (G.hunterXP || 0) + "xp" : "") +
+      ((G.builderXP || 0) > 0
+        ? " · Build Lv" + builderLevel() + " " + (G.builderXP || 0) + "xp" : ""));
+    setText(woodLine, (typeof baseHudText === "function" && baseHudText()
+        ? baseHudText() + " · " : "") + "Wood: " + woodBenefitText() +
       " · Perks " + perkPointsSpent() + " learned" +
       (perkPointsAvailable() > 0
         ? " · " + perkPointsAvailable() + " pt to spend (backpack)"
@@ -9494,7 +9587,10 @@
     document.getElementById("deathText").textContent =
       "Maple Street claims another survivor. Kills: " + G.kills +
       " · survived to " + G.label.toLowerCase() + ", Danger " + G.danger + "." +
-      (COOP && COOP.mode ? " Your party fights on — respawn by them, gear kept." : "");
+      ((typeof BASE !== "undefined" && BASE && BASE.bed)
+        ? " Your bed at home is waiting — respawn there, gear kept."
+        : COOP && COOP.mode
+          ? " Your party fights on — respawn by them, gear kept." : "");
     if (COOP && COOP.mode) coopOnDeath();
     document.getElementById("death").style.display = "flex";
     tone(220, 52, 0.9, "sawtooth", 0.09);
@@ -9512,6 +9608,7 @@
       var spot = coopRespawnSpot();
       P.x = spot.x; P.z = spot.z; P.angle = 0.35;
       P.speedNow = 0; P.vx = 0; P.vz = 0;
+      P.yLevel = 0; P.baseY = 0; P.groundY = 0;
       resolveOverlap(P, 0.38);
       document.getElementById("death").style.display = "none";
       toast("Back on your feet by your party. Gear kept — go!");
@@ -9519,8 +9616,18 @@
       coopSendState(true);
       return;
     }
-    P.x = -2; P.z = 1.6; P.angle = 0.35; P.speedNow = 0; P.vx = 0; P.vz = 0;
-    DOG.x = -3.4; DOG.z = 0.6; DOG.barkT = 0;
+    if (typeof BASE !== "undefined" && BASE && BASE.bed) {
+      P.x = BASE.bed.x + 1.4; P.z = BASE.bed.z + 1.2;
+      DOG.x = BASE.dogSpot ? BASE.dogSpot.x : P.x - 1.2;
+      DOG.z = BASE.dogSpot ? BASE.dogSpot.z : P.z - 0.8;
+    } else {
+      P.x = -2; P.z = 1.6;
+      DOG.x = -3.4; DOG.z = 0.6;
+    }
+    P.angle = 0.35; P.speedNow = 0; P.vx = 0; P.vz = 0;
+    P.yLevel = 0; P.baseY = 0; P.groundY = 0;
+    DOG.barkT = 0;
+    resolveOverlap(P, 0.38);
     doors.forEach(function (d) {
       d.target = 0; d.openAmt = 0; d.pivot.rotation.y = 0;
       d.collider.minX = d.x - 0.78; d.collider.maxX = d.x + 0.78;
@@ -9528,7 +9635,9 @@
     });
     zombies.forEach(function (z) { resetZombie(z, true); });
     document.getElementById("death").style.display = "none";
-    toast("Back on Maple Street. Loot the amber markers.");
+    toast((typeof BASE !== "undefined" && BASE && BASE.bed)
+      ? "You wake up at home in your own bed. Gear kept."
+      : "Back on Maple Street. Loot the amber markers.");
     updateHUD();
   }
   document.getElementById("respawnBtn").addEventListener("click", function (e) {
@@ -10119,18 +10228,26 @@
         enabled: G.rawFood > 0 || G.cookedFood > 0 || G.food > 0
       });
     }
+    if (typeof baseInteractOptions === "function")
+      baseInteractOptions(options);
     if (!options.length) return null;
     options.sort(function (a, b2) { return a.dist - b2.dist; });
     return options[0];
   }
   function contextAction() {
+    if (typeof BUILD_MODE !== "undefined" && BUILD_MODE.on) {
+      placeBuildPiece();
+      return;
+    }
     var it = nearestInteract();
     if (!it) {
       /* E at a bench/fire opens its menu, same as BENCH / FIRE */
       if (!drivingCar && nearWorkbench()) { openMenu("bench"); return; }
       var fire = (typeof nearestCampfire === "function")
         ? nearestCampfire(3.4, false) : null;
-      if (fire && !zoneOf(P.x, P.z)) { openMenu("fire", fire); return; }
+      if (fire && (!zoneOf(P.x, P.z) ||
+          (typeof baseInsideRadius === "function" &&
+           baseInsideRadius(P.x, P.z)))) { openMenu("fire", fire); return; }
       var rack = (typeof nearestRack === "function")
         ? nearestRack(3.4) : null;
       if (rack) { openMenu("rack", null, rack); return; }
@@ -10156,6 +10273,14 @@
     else if (it.kind === "snareCollect") collectSnare(it.snare);
     else if (it.kind === "snareReset") resetSnare(it.snare);
     else if (it.kind === "snareRecover") recoverSnare(it.snare);
+    else if (it.kind === "baseFlag") openMenu("base");
+    else if (it.kind === "baseBed") openMenu("bed");
+    else if (it.kind === "baseDoor") {
+      if (it.piece.locked && !baseDoorAccess(it.piece))
+        openMenu("piece", null, it.piece);
+      else toggleBaseDoor(it.piece);
+    }
+    else if (it.kind === "basePiece") openMenu("piece", null, it.piece);
     else boardBarricade();
   }
   var axePointerAt = 0;
@@ -10630,6 +10755,7 @@
       if (pz > BOUNDS.maxZ - r) consider(0, BOUNDS.maxZ - r - pz);
       for (var i = 0; i < boxColliders.length; i++) {
         var b = boxColliders[i];
+        if (b.y0 != null && b.y0 > 0.5) continue; /* upstairs piece */
         var cx = Math.max(b.minX, Math.min(px, b.maxX));
         var cz = Math.max(b.minZ, Math.min(pz, b.maxZ));
         var ddx = px - cx, ddz = pz - cz;
@@ -11359,16 +11485,22 @@
        Biscuit waits by a placed campfire — or stays hidden until
        one exists, then appears and sits nearby. */
     if (DOG.mode === "hidden") {
-      if (campfires.length) {
+      var dogHome = (typeof BASE !== "undefined" && BASE && BASE.dogSpot)
+        ? BASE.dogSpot : null;
+      if (campfires.length || dogHome) {
         var homeFire = campfires.filter(function (f) { return f.lit; })[0] ||
           campfires[0];
         DOG.mode = "camp";
-        DOG.x = homeFire.x + 1.55; DOG.z = homeFire.z + 0.6;
+        if (dogHome) { DOG.x = dogHome.x; DOG.z = dogHome.z; }
+        else { DOG.x = homeFire.x + 1.55; DOG.z = homeFire.z + 0.6; }
         resolveOverlap(DOG, 0.3);
         DOG.group.visible = true;
         DOG.wag = 2.4;
-        toast("Biscuit trots in and sits by the campfire — " +
-          "talk to him to switch companion back");
+        toast(dogHome
+          ? "Biscuit trots home to his doghouse — talk to him to " +
+            "switch companion back"
+          : "Biscuit trots in and sits by the campfire — " +
+            "talk to him to switch companion back");
         tone(660, 880, 0.14, "sine", 0.07);
         saveGameSoon();
       } else {
@@ -11376,7 +11508,8 @@
         barkSprite.visible = false;
         return;
       }
-    } else if (DOG.mode === "camp" && !campfires.length) {
+    } else if (DOG.mode === "camp" && !campfires.length &&
+               !(typeof BASE !== "undefined" && BASE && BASE.dogSpot)) {
       DOG.mode = "hidden";
       DOG.group.visible = false;
       barkSprite.visible = false;
@@ -11502,12 +11635,18 @@
       var pZone = zoneOf(P.x, P.z);
       var tx, tz;
       if (DOG.mode === "camp") {
-        /* sits by the campfire, watching the street */
-        var campFire = campfires.filter(function (f) { return f.lit; })[0] ||
-          campfires[0];
-        tx = campFire.x + 1.55; tz = campFire.z + 0.6;
-        DOG.byFire = true;
-        DOG.fireX = campFire.x; DOG.fireZ = campFire.z;
+        /* sits at his doghouse if he has one, else by the campfire */
+        if (typeof BASE !== "undefined" && BASE && BASE.dogSpot) {
+          tx = BASE.dogSpot.x; tz = BASE.dogSpot.z;
+          DOG.byFire = true;
+          DOG.fireX = BASE.dogSpot.x; DOG.fireZ = BASE.dogSpot.z - 1.5;
+        } else {
+          var campFire = campfires.filter(function (f) { return f.lit; })[0] ||
+            campfires[0];
+          tx = campFire.x + 1.55; tz = campFire.z + 0.6;
+          DOG.byFire = true;
+          DOG.fireX = campFire.x; DOG.fireZ = campFire.z;
+        }
         pZone = null;
       }
       var fireSeat = (DOG.mode !== "camp" && !pZone &&
@@ -11728,6 +11867,24 @@
         g.fillRect(mmX(b.x) - 4, mmY(b.z) - 4, 8, 8);
         g.strokeRect(mmX(b.x) - 4, mmY(b.z) - 4, 8, 8);
       });
+    }
+    /* Phase 15 base: pieces (tan), flag (orange), bed (blue) */
+    if (typeof BASE !== "undefined" && BASE && BASE.claimed) {
+      g.fillStyle = "rgba(192,154,102,.85)";
+      BASE_PIECES.forEach(function (pc) {
+        g.fillRect(mmX(pc.x) - 2.4, mmY(pc.z) - 2.4, 4.8, 4.8);
+      });
+      if (BASE.bed) {
+        g.fillStyle = "#7fb2d9";
+        g.fillRect(mmX(BASE.bed.x) - 3.4, mmY(BASE.bed.z) - 3.4, 6.8, 6.8);
+      }
+      g.fillStyle = "#e4572e";
+      g.strokeStyle = "#fff7ea"; g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(mmX(BASE.x), mmY(BASE.z) - 6);
+      g.lineTo(mmX(BASE.x) + 5, mmY(BASE.z) + 4);
+      g.lineTo(mmX(BASE.x) - 5, mmY(BASE.z) + 4);
+      g.closePath(); g.fill(); g.stroke();
     }
     /* cars (round) + scooters (mint diamonds) */
     cars.forEach(function (c) {
@@ -12049,6 +12206,8 @@
         z.attractX = x; z.attractZ = z2;
         z.attractT = seconds * (z.kind === "normal" ? 1 : 1.45);
         heard++;
+        if (gunshot && typeof baseGunfire === "function")
+          baseGunfire(x, z2);
         if (gunshot && z.kind === "screamer" && z.screamCd <= 0 &&
             z.screamT <= 0)
           z.screamT = 0.7;   /* shriek a beat after the shot */
@@ -12082,6 +12241,7 @@
     tone(1800, 900, 0.5, "sawtooth", 0.05, 0.18);
     noiseBurst(0.3, 0.12, 4200);
     DOG.barkT = Math.max(DOG.barkT, 1.2);
+    if (typeof baseScreamHeard === "function") baseScreamHeard(z.x, z.z);
     if (Math.hypot(z.x - P.x, z.z - P.z) < 46)
       toast("Screamer shrieked — " + called +
         " zombie" + (called === 1 ? "" : "s") +
@@ -13174,8 +13334,11 @@
     var fx = Math.sin(P.angle), fz = Math.cos(P.angle);
     var x = P.x + fx * 2.05, z = P.z + fz * 2.05;
     var angle = Math.round((P.angle + Math.PI) / (Math.PI / 2)) * (Math.PI / 2);
-    if (zoneOf(P.x, P.z) || zoneOf(x, z)) {
-      toast("Not indoors — drying racks belong outside in the air");
+    if ((zoneOf(P.x, P.z) || zoneOf(x, z)) &&
+        !(typeof baseInsideRadius === "function" &&
+          baseInsideRadius(x, z))) {
+      toast("Not indoors — drying racks belong outside, or in your " +
+        "claimed base");
       return false;
     }
     if (onRoad(x, z)) { toast("Not on the road — grass, park, or a yard"); return false; }
@@ -14575,6 +14738,7 @@
         npc.shootXP = num(sv.shootXP, 0, 999999, 60);
         npc.followerOf = sv.followerOf === "local" ? "local" : null;
         npc.wait = !!sv.wait;
+        npc.guardHome = !!sv.guardHome && !npc.followerOf;
         if (sv.downed && npc.hp <= 0) {
           npc.state = "downed";
           npc.downedT = num(sv.downedT, 5, NPC_DOWNED_SECONDS, 120);
@@ -15044,7 +15208,9 @@
 
   /* ---------- recruit / part ways / Biscuit switch ---------- */
   function dogGoToCamp() {
-    DOG.mode = campfires.length ? "camp" : "hidden";
+    DOG.mode = (campfires.length ||
+      (typeof BASE !== "undefined" && BASE && BASE.dogSpot))
+      ? "camp" : "hidden";
     if (DOG.mode === "hidden" && DOG.group) DOG.group.visible = false;
   }
   function recruitNPC(npc, pid) {
@@ -15068,6 +15234,7 @@
     if (npc.car) npcExitVehicle(npc, true);
     npc.followerOf = pid;
     npc.wait = false;
+    npc.guardHome = false;
     npc.state = "follow";
     npc.waypoints = [];
     npcSyncBar(npc);
@@ -15097,13 +15264,20 @@
     npc.state = "roam";
     npc.waypoints = [];
     npc.dwell = 5;
+    /* dismissed at home: guard the home post instead of roaming */
+    npc.guardHome = !!(typeof BASE !== "undefined" && BASE &&
+      BASE.homePoint &&
+      Math.hypot(npc.x - BASE.x, npc.z - BASE.z) < BASE_RADIUS + 4);
     npcSyncBar(npc);
     npcSyncGearVisual(npc);
     if (pid === "local" && FOLLOWER === npc.id) {
       FOLLOWER = null;
-      toast(npc.name + " returns to roaming — gear, levels and " +
-        "friendship kept. Talk to Biscuit at camp to bring him back, " +
-        "or find " + npc.name + " and ask again.");
+      toast(npc.guardHome
+        ? npc.name + " will guard your home post — gear, levels and " +
+          "friendship kept. Talk to them here to re-recruit."
+        : npc.name + " returns to roaming — gear, levels and " +
+          "friendship kept. Talk to Biscuit at camp to bring him back, " +
+          "or find " + npc.name + " and ask again.");
     } else {
       toast(npc.name + " returns to roaming");
       if (COOP && COOP.mode === "host")
@@ -15122,9 +15296,15 @@
         o.state = "roam";
         o.waypoints = [];
         o.dwell = 5;
+        o.guardHome = !!(typeof BASE !== "undefined" && BASE &&
+          BASE.homePoint &&
+          Math.hypot(o.x - BASE.x, o.z - BASE.z) < BASE_RADIUS + 4);
         npcSyncBar(o);
-        toast(o.name + " heads back to roaming — gear, levels and " +
-          "friendship kept. Find them and talk to re-recruit.");
+        toast(o.guardHome
+          ? o.name + " will guard your home post — gear, levels and " +
+            "friendship kept. Talk to them here to re-recruit."
+          : o.name + " heads back to roaming — gear, levels and " +
+            "friendship kept. Find them and talk to re-recruit.");
       }
     });
     FOLLOWER = "dog";
@@ -16262,6 +16442,24 @@
       npc.waypoints = [];
       return;
     }
+    /* Phase 15: guarding home — hold the post, fight what comes,
+       never wander off or take a car */
+    if (npc.guardHome && typeof BASE !== "undefined" && BASE &&
+        BASE.homePoint) {
+      var hx = BASE.homePoint.x + 1.6, hz = BASE.homePoint.z + 0.8;
+      var hd = Math.hypot(hx - npc.x, hz - npc.z);
+      if (hd > 2.2) {
+        npcMoveToward(npc, hx, hz, hd > 14 ? 4.6 : 2.6, dt);
+        return;
+      }
+      npc.speedNow = 0;
+      npc.angle = angleLerp(npc.angle,
+        Math.atan2(P.x - npc.x, P.z - npc.z) +
+        Math.sin(elapsed * 0.35 + npc.x) * 0.7,
+        Math.min(1, dt * 2.5));
+      npc.dwell = Math.max(npc.dwell, 3);
+      return;
+    }
     /* occasionally drive an unlocked car to Maple Gas */
     npc.driveCd -= dt;
     if (npc.driveCd <= 0 && !npc.followerOf && npc.hp > 40) {
@@ -16752,8 +16950,11 @@
     }
     var fx = Math.sin(P.angle), fz = Math.cos(P.angle);
     var x = P.x + fx * 1.75, z = P.z + fz * 1.75;
-    if (zoneOf(P.x, P.z) || zoneOf(x, z)) {
-      toast("Not indoors — campfires belong outside, ideally the park");
+    var ventedBase = typeof baseInsideRadius === "function" &&
+      baseInsideRadius(x, z);
+    if ((zoneOf(P.x, P.z) || zoneOf(x, z)) && !ventedBase) {
+      toast("Not indoors — campfires belong outside, unless it's " +
+        "your claimed base (vented hearth)");
       return false;
     }
     if (onRoad(x, z)) { toast("Not on the road — grass, park, or a yard"); return false; }
@@ -16778,7 +16979,9 @@
     spawnSmoke(x, 0.8, z, 5);
     noiseBurst(0.35, 0.12, 900);
     tone(320, 520, 0.2, "sine", 0.06);
-    toast("Campfire lit (" + cost + ") — tap FIRE to cook, Biscuit approves");
+    toast("Campfire lit (" + cost + ")" +
+      (ventedBase && zoneOf(x, z) ? " — vented hearth in your base" : "") +
+      " — tap FIRE to cook, Biscuit approves");
     DOG.wag = Math.max(DOG.wag, 1.6);
     updateHUD();
     saveGame();
@@ -16868,7 +17071,8 @@
       var x = Number(f.x), z = Number(f.z), fuel = Number(f.fuel);
       if (!isFinite(x) || !isFinite(z)) return;
       if (x < BOUNDS.minX || x > BOUNDS.maxX || z < BOUNDS.minZ || z > BOUNDS.maxZ) return;
-      if (zoneOf(x, z) || onRoad(x, z)) return;
+      if (onRoad(x, z)) return;
+      /* indoor fires only exist if built in a claimed base */
       buildCampfire(x, z, isFinite(fuel) ? Math.max(0, Math.min(300, fuel)) : 120);
     });
   }
@@ -16928,6 +17132,1733 @@
   }
 
 
+  /* ================================================================
+     DEAD TOWN — Phase 15: base building
+     Claim a home with a flag (4 planks + 2 cloth), then grid-build
+     walls / windows / doors / floors / stairs / roofs / fences /
+     gates around it with a ghost preview + rotate. Pieces upgrade
+     wood -> reinforced (metal) -> scrap-armor, take zombie damage,
+     and repair/dismantle for a partial refund. Bed = respawn +
+     sleep, doghouse = Biscuit's spot, home post = follower guard
+     point. Night raids scale with base size + day; gunfire at home
+     after dusk (or a screamer) calls the raid early. One base per
+     player; co-op party shares the host's base (host simulates,
+     guests request + snapshot-reconcile, like boxes/racks).
+     Builder XP levels like every other skill.
+     ================================================================ */
+  var BASE_CELL = 2, BASE_RADIUS = 30, BASE_MAX_PIECES = 240;
+  var BASE_LEVEL_H = 2.6;
+  var BASE_PIECE_DEFS = {
+    claim:     { name: "Claim flag", short: "FLAG", xp: 20, hp: 9999,
+                 costs: [{ id: "planks", qty: 4 }, { id: "cloth", qty: 2 }],
+                 note: "claim this home — one base per survivor" },
+    wall:      { name: "Wall", short: "WALL", xp: 10, hp: 220,
+                 costs: [{ id: "planks", qty: 6 }], edge: true },
+    window:    { name: "Wall + window", short: "WINDOW", xp: 10, hp: 160,
+                 costs: [{ id: "planks", qty: 5 }], edge: true },
+    door:      { name: "Door frame + door", short: "DOOR", xp: 12, hp: 200,
+                 costs: [{ id: "planks", qty: 5 }, { id: "metal", qty: 1 }],
+                 edge: true, swing: true },
+    floor:     { name: "Floor / foundation", short: "FLOOR", xp: 8, hp: 180,
+                 costs: [{ id: "planks", qty: 4 }] },
+    stairs:    { name: "Stairs / ramp", short: "STAIRS", xp: 12, hp: 180,
+                 costs: [{ id: "planks", qty: 6 }, { id: "logs", qty: 1 }] },
+    roof:      { name: "Roof piece", short: "ROOF", xp: 10, hp: 160,
+                 costs: [{ id: "planks", qty: 5 }] },
+    fence:     { name: "Fence", short: "FENCE", xp: 6, hp: 120,
+                 costs: [{ id: "planks", qty: 3 }], edge: true, low: true },
+    gate:      { name: "Gate", short: "GATE", xp: 8, hp: 160,
+                 costs: [{ id: "planks", qty: 4 }, { id: "metal", qty: 1 }],
+                 edge: true, low: true, swing: true },
+    bed:       { name: "Bed", short: "BED", xp: 14, hp: 120,
+                 costs: [{ id: "planks", qty: 6 }, { id: "cloth", qty: 2 }],
+                 note: "respawn point + sleep to dawn" },
+    doghouse:  { name: "Biscuit's doghouse", short: "DOG", xp: 10, hp: 100,
+                 costs: [{ id: "planks", qty: 5 }, { id: "cloth", qty: 1 }],
+                 note: "Biscuit waits here when a human follows you" },
+    homepost:  { name: "Follower home post", short: "HOME", xp: 8, hp: 100,
+                 costs: [{ id: "planks", qty: 3 }, { id: "cloth", qty: 1 }],
+                 note: "dismissed followers guard this spot" }
+  };
+  var BASE_PIECE_ORDER = ["claim", "wall", "window", "door", "floor",
+    "stairs", "roof", "fence", "gate", "bed", "doghouse", "homepost"];
+  var BASE_TIER_NAMES = ["Wood", "Reinforced", "Scrap-armor"];
+  var BASE_TIER_HP = [1, 1.8, 3];
+  BASE = {
+    claimed: false, x: 0, z: 0, building: null, owner: "local",
+    access: [], bed: null, dogSpot: null, homePoint: null,
+    flagGroup: null, rev: 0, snapAt: -99, ownStash: null,
+    raidActive: false, raidLeft: 0, raidTotal: 0, lastRaidDay: 0,
+    raidWarnedDay: 0, poundToastAt: -99, labelSeen: "",
+    snapRev: -1, stashTaken: false, flagCloth: null
+  };
+  var baseUidSeq = 1;
+  var BUILD_MODE = { on: false, piece: "wall", rot: 0, level: 0,
+                     gx: 0, gz: 0, valid: false, afford: false,
+                     reason: "", ghost: null, ghostKey: "", sig: "" };
+
+  function basePieceDef(type) { return BASE_PIECE_DEFS[type] || null; }
+  function baseCosts(type) {
+    var def = basePieceDef(type);
+    if (!def) return [];
+    return def.costs.map(function (c) {
+      var qty = c.qty;
+      /* Handy perk: walls/floors/fences cost 1 plank less */
+      if (c.id === "planks" && hasPerk("handy") &&
+          (type === "wall" || type === "floor" || type === "fence"))
+        qty = Math.max(1, qty - 1);
+      return { id: c.id, qty: qty };
+    });
+  }
+  function baseCostLabel(costs) {
+    return costs.map(function (c) {
+      return c.qty + " " + itemDef(c.id).name.toLowerCase();
+    }).join(" + ");
+  }
+  function baseHaveLabel(costs) {
+    return costs.map(function (c) {
+      return craftHaveLabel(c.id, itemDef(c.id).name.toLowerCase());
+    }).join(" · ");
+  }
+  function baseMaxHp(type, tier) {
+    var def = basePieceDef(type);
+    var hp = (def ? def.hp : 100) * BASE_TIER_HP[tier || 0] *
+      Math.pow(1.08, builderLevel() - 1) *
+      (hasPerk("reinforced") ? 1.25 : 1);
+    return Math.round(hp);
+  }
+  function baseCellCenter(g) { return g * BASE_CELL; }
+  function baseSnap(v) { return Math.round(v / BASE_CELL); }
+  function basePieceAt(gx, gz, level, slot) {
+    for (var i = 0; i < BASE_PIECES.length; i++) {
+      var pc = BASE_PIECES[i];
+      if (pc.gx === gx && pc.gz === gz && pc.level === level &&
+          baseSlotOf(pc) === slot) return pc;
+    }
+    return null;
+  }
+  function baseSlotOf(pc) {
+    var def = basePieceDef(pc.type);
+    if (pc.type === "roof") return "roof";
+    if (def && def.edge) return "edge" + (pc.rot % 2);
+    return "cell";
+  }
+  function baseSlotFor(type, rot) {
+    var def = basePieceDef(type);
+    if (type === "roof") return "roof";
+    if (def && def.edge) return "edge" + (rot % 2);
+    return "cell";
+  }
+  function baseInsideRadius(x, z) {
+    return BASE.claimed &&
+      Math.hypot(x - BASE.x, z - BASE.z) <= BASE_RADIUS;
+  }
+  function baseHudText() {
+    if (!BASE || !BASE.claimed) return "";
+    return "Base " + BASE_PIECES.length + " pieces" +
+      (BASE.raidActive ? " · RAID " + BASE.raidLeft + " left!" : "") +
+      (BASE.bed ? " · bed set" : "");
+  }
+  function baseTouch() {
+    BASE.rev++;
+    saveGameSoon();
+  }
+
+  /* ---------- ground height: foundation, stairs, upper floor ---- */
+  function baseGroundYAt(x, z, upperOnly) {
+    if (!BASE_PIECES.length) return null;
+    var gx = baseSnap(x), gz = baseSnap(z);
+    if (Math.abs(x - baseCellCenter(gx)) > 1 || Math.abs(z - baseCellCenter(gz)) > 1)
+      return null;
+    var best = null;
+    BASE_PIECES.forEach(function (pc) {
+      if (pc.gx !== gx || pc.gz !== gz) return;
+      if (pc.type === "floor" && pc.level === 1) best = BASE_LEVEL_H + 0.06;
+      else if (pc.type === "stairs" && (best == null || best < 1)) {
+        /* rot: 0 ascends +z, 1 +x, 2 -z, 3 -x (top edge at far side) */
+        var cx = baseCellCenter(gx), cz = baseCellCenter(gz);
+        var t = pc.rot === 0 ? (z - (cz - 1)) / 2
+          : pc.rot === 2 ? ((cz + 1) - z) / 2
+          : pc.rot === 1 ? (x - (cx - 1)) / 2
+          : ((cx + 1) - x) / 2;
+        best = Math.max(0, Math.min(1, t)) * BASE_LEVEL_H;
+      } else if (pc.type === "floor" && pc.level === 0 && best == null)
+        best = 0.14;
+    });
+    if (upperOnly && (best == null || best < 1)) return null;
+    return best;
+  }
+  /* the local player's footing, respecting which storey they're on
+     (walking UNDER an upper floor must not lift you onto it) */
+  function playerGroundY() {
+    var cellY = baseGroundYAt(P.x, P.z, false);
+    if (P.yLevel === 1) return cellY != null ? cellY : BASE_LEVEL_H;
+    if (cellY != null && cellY < BASE_LEVEL_H - 0.01) return cellY;
+    if (zoneOf(P.x, P.z)) return 0.06;
+    if (P.x > 14.6 && P.x < 19.4 && P.z > -6.1 && P.z < -4.0) return 0.46;
+    return 0;
+  }
+
+  /* ---------- piece meshes ---------- */
+  var baseSignTex = null, baseHomeTex = null;
+  function baseTierMats(tier) {
+    if (tier === 2) return { main: mat(0x6b7278, 0.55, 0.55),
+      dark: mat(0x4a4038, 0.7, 0.3), accent: mat(0x9a5a34, 0.8, 0.2) };
+    if (tier === 1) return { main: mat(0x8a6a4a, 0.9),
+      dark: mat(0x5d4630, 0.92), accent: mat(0x3c4654, 0.45, 0.7) };
+    return { main: mat(0xa97c4e, 0.9), dark: mat(0x7a5636, 0.92),
+      accent: mat(0xc09a66, 0.9) };
+  }
+  function buildBasePieceMesh(pc) {
+    var g = new THREE.Group();
+    var cx = baseCellCenter(pc.gx), cz = baseCellCenter(pc.gz);
+    var y0 = pc.level * BASE_LEVEL_H +
+      (pc.type === "roof" ? BASE_LEVEL_H : 0);
+    g.position.set(cx, y0, cz);
+    g.rotation.y = pc.rot * Math.PI / 2;
+    var m = baseTierMats(pc.tier);
+    var T = 0.22;
+    if (pc.type === "wall") {
+      box(g, 2, BASE_LEVEL_H, T, m.main, 0, BASE_LEVEL_H / 2, 0);
+      [-0.85, 0, 0.85].forEach(function (lx) {
+        box(g, 0.14, BASE_LEVEL_H, T + 0.06, m.dark, lx, BASE_LEVEL_H / 2, 0);
+      });
+      [0.45, 1.3, 2.15].forEach(function (ly) {
+        box(g, 2, 0.13, T + 0.05, m.accent, 0, ly, 0);
+      });
+      if (pc.tier > 0) [-0.5, 0.5].forEach(function (lx) {
+        box(g, 0.5, 0.7, 0.05, m.accent, lx, 1.3, T / 2 + 0.03);
+        box(g, 0.5, 0.7, 0.05, m.accent, lx, 1.3, -T / 2 - 0.03);
+      });
+    } else if (pc.type === "window") {
+      box(g, 0.45, BASE_LEVEL_H, T, m.main, -0.775, BASE_LEVEL_H / 2, 0);
+      box(g, 0.45, BASE_LEVEL_H, T, m.main, 0.775, BASE_LEVEL_H / 2, 0);
+      box(g, 1.1, 0.95, T, m.main, 0, 0.475, 0);
+      box(g, 1.1, 0.55, T, m.main, 0, BASE_LEVEL_H - 0.275, 0);
+      box(g, 1.24, 0.1, T + 0.14, m.dark, 0, 0.98, 0);   /* sill */
+      box(g, 1.24, 0.1, T + 0.1, m.dark, 0, 2.08, 0);
+      var pane = plane(g, 1.06, 1.02, glassMat(0xffd9a0, 0xffb45e), 0, 1.53, 0);
+      pane.castShadow = false;
+      box(g, 0.06, 1.02, 0.05, m.dark, 0, 1.53, 0.02);
+      box(g, 1.06, 0.06, 0.05, m.dark, 0, 1.53, 0.02);
+      if (pc.tier > 0) [-0.3, 0, 0.3].forEach(function (lx) {
+        box(g, 0.05, 1.02, 0.05, m.accent, lx, 1.53, 0.09);
+      });
+    } else if (pc.type === "door" || pc.type === "gate") {
+      var hgt = pc.type === "door" ? BASE_LEVEL_H : 1.35;
+      box(g, 0.3, hgt, T + 0.08, m.dark, -0.85, hgt / 2, 0);
+      box(g, 0.3, hgt, T + 0.08, m.dark, 0.85, hgt / 2, 0);
+      if (pc.type === "door")
+        box(g, 2, 0.42, T + 0.08, m.main, 0, BASE_LEVEL_H - 0.21, 0);
+      var pivot = new THREE.Group();
+      pivot.position.set(-0.68, 0, 0);
+      g.add(pivot);
+      pc.pivot = pivot;
+      if (pc.type === "door") {
+        rbox(pivot, 1.34, 2.12, 0.1, m.main, 0.67, 1.08, 0, 0.03);
+        box(pivot, 1.0, 0.8, 0.05, m.dark, 0.67, 0.62, 0.06);
+        box(pivot, 1.0, 0.8, 0.05, m.dark, 0.67, 0.62, -0.06);
+        var dp = plane(pivot, 0.7, 0.62, glassMat(0xffd9a0, 0xffb45e),
+          0.67, 1.68, 0.06);
+        dp.castShadow = false;
+        ball(pivot, 0.06, mat(0xd9b45c, 0.3, 0.8), 1.18, 1.05, 0.11);
+        ball(pivot, 0.06, mat(0xd9b45c, 0.3, 0.8), 1.18, 1.05, -0.11);
+        if (pc.tier > 0) box(pivot, 1.34, 0.16, 0.14, m.accent, 0.67, 1.05, 0);
+      } else {
+        [0.32, 0.72, 1.12].forEach(function (ly) {
+          box(pivot, 1.34, 0.16, 0.07, m.main, 0.67, ly, 0);
+        });
+        [0.18, 0.67, 1.16].forEach(function (lx) {
+          box(pivot, 0.13, 1.24, 0.07, m.dark, lx, 0.68, 0.02);
+        });
+        ball(pivot, 0.055, mat(0xd9b45c, 0.3, 0.8), 1.2, 0.95, 0.09);
+      }
+    } else if (pc.type === "floor") {
+      box(g, 2, 0.14, 2, m.main, 0, pc.level ? -0.07 : 0.07, 0);
+      [-0.66, 0, 0.66].forEach(function (lz) {
+        box(g, 2, 0.05, 0.1, m.dark, 0, pc.level ? 0.02 : 0.16, lz);
+      });
+      if (pc.level) [-0.9, 0.9].forEach(function (lx) {
+        box(g, 0.14, 0.3, 2, m.dark, lx, -0.28, 0);
+      });
+    } else if (pc.type === "stairs") {
+      /* ascends toward +z in local space (rot turns it) */
+      for (var si = 0; si < 8; si++) {
+        var sy = (si + 1) / 8 * BASE_LEVEL_H;
+        box(g, 1.5, 0.12, 0.3, si % 2 ? m.accent : m.main,
+          0, sy - 0.06, -0.875 + si * 0.25);
+      }
+      [-0.82, 0.82].forEach(function (lx) {
+        var rail = box(g, 0.08, 0.08, 2.9, m.dark, lx, 1.75, 0);
+        rail.rotation.x = -Math.atan2(BASE_LEVEL_H, 2);
+        box(g, 0.09, 1.0, 0.09, m.dark, lx, 0.5, -0.9);
+        box(g, 0.09, 1.0, 0.09, m.dark, lx, BASE_LEVEL_H + 0.35, 0.9);
+      });
+      box(g, 1.7, 0.5, 0.24, m.dark, 0, 0.25, -0.95);
+    } else if (pc.type === "roof") {
+      var slab = box(g, 2.15, 0.12, 2.3, pc.tier === 2 ? m.main
+        : mat(0x8a5a44, 0.92), 0, 0.32, 0);
+      slab.rotation.x = 0.24;
+      [-0.8, 0, 0.8].forEach(function (lx) {
+        var beam = box(g, 0.12, 0.14, 2.2, m.dark, lx, 0.14, 0);
+        beam.rotation.x = 0.24;
+      });
+      box(g, 2.15, 0.16, 0.14, m.dark, 0, 0.58, -1.02);
+    } else if (pc.type === "fence") {
+      [-0.92, -0.31, 0.31, 0.92].forEach(function (lx) {
+        box(g, 0.13, 1.3, 0.13, m.dark, lx, 0.65, 0);
+        ball(g, 0.09, m.accent, lx, 1.34, 0);
+      });
+      [0.42, 0.92].forEach(function (ly) {
+        box(g, 2, 0.15, 0.07, m.main, 0, ly, 0.05);
+        box(g, 2, 0.15, 0.07, m.main, 0, ly, -0.05);
+      });
+      if (pc.tier > 0) box(g, 2, 0.3, 0.05, m.accent, 0, 0.67, 0.1);
+    } else if (pc.type === "bed") {
+      box(g, 1.15, 0.3, 2.0, m.dark, 0, 0.28, 0);
+      rbox(g, 1.05, 0.24, 1.9, mat(0xf2ead6, 0.95), 0, 0.55, 0, 0.07);
+      rbox(g, 1.08, 0.14, 1.25, mat(0x4a6b8a, 0.95), 0, 0.64, 0.3, 0.06);
+      rbox(g, 0.72, 0.16, 0.42, mat(0xfff7ea, 0.95), 0, 0.68, -0.68, 0.06);
+      box(g, 1.15, 0.95, 0.12, m.main, 0, 0.62, -1.0);
+      box(g, 1.15, 0.5, 0.12, m.main, 0, 0.4, 1.0);
+      [[-0.5, -0.9], [0.5, -0.9], [-0.5, 0.9], [0.5, 0.9]].forEach(function (pp) {
+        box(g, 0.12, 0.3, 0.12, m.dark, pp[0], 0.15, pp[1]);
+      });
+    } else if (pc.type === "doghouse") {
+      box(g, 1.5, 0.14, 1.5, m.dark, 0, 0.07, 0);
+      box(g, 0.12, 0.95, 1.4, m.main, -0.68, 0.6, 0);
+      box(g, 0.12, 0.95, 1.4, m.main, 0.68, 0.6, 0);
+      box(g, 1.45, 0.95, 0.12, m.main, 0, 0.6, -0.66);
+      box(g, 0.42, 0.95, 0.12, m.main, -0.52, 0.6, 0.66);
+      box(g, 0.42, 0.95, 0.12, m.main, 0.52, 0.6, 0.66);
+      box(g, 1.45, 0.3, 0.12, m.main, 0, 0.95, 0.66);
+      var dhRoofL = box(g, 0.95, 0.1, 1.65, mat(0x8a5a44, 0.92), -0.4, 1.28, 0);
+      dhRoofL.rotation.z = 0.5;
+      var dhRoofR = box(g, 0.95, 0.1, 1.65, mat(0x8a5a44, 0.92), 0.4, 1.28, 0);
+      dhRoofR.rotation.z = -0.5;
+      rbox(g, 0.85, 0.14, 0.9, mat(0xc33d2a, 0.95), 0, 0.2, 0.1, 0.05);
+      if (!baseSignTex)
+        baseSignTex = signTex(["BISCUIT"], "#4a3a2c", "#f2ecd8", "#f2b544", 512, 128);
+      plane(g, 0.85, 0.21, new THREE.MeshStandardMaterial({
+        map: baseSignTex, roughness: 0.85 }), 0, 1.02, 0.73).castShadow = false;
+    } else if (pc.type === "homepost") {
+      cyl(g, 0.07, 0.09, 2.1, m.dark, 0, 1.05, 0, 9);
+      box(g, 0.7, 0.12, 0.12, m.main, 0.2, 1.78, 0);
+      if (!baseHomeTex)
+        baseHomeTex = signTex(["HOME"], "#33465c", "#dcecf7", "#7fb2d9", 512, 160);
+      plane(g, 0.95, 0.3, new THREE.MeshStandardMaterial({
+        map: baseHomeTex, roughness: 0.85 }), 0, 1.42, 0.09).castShadow = false;
+      var lampBall = ball(g, 0.13, new THREE.MeshStandardMaterial({
+        color: 0xffe6b8, emissive: 0xffbe6e, emissiveIntensity: 1.6,
+        roughness: 0.4 }), 0.48, 1.55, 0);
+      lampBall.castShadow = false;
+      box(g, 0.5, 0.35, 0.5, m.main, 0, 0.18, 0.45);
+    }
+    /* damage bar, shown when hurt + near */
+    var bar = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: barTex, color: 0x7ec850, transparent: true, opacity: 0.92,
+      depthWrite: false
+    }));
+    bar.scale.set(1.15, 0.17, 1);
+    bar.position.y = (pc.type === "fence" || pc.type === "gate" ? 1.75
+      : pc.type === "bed" || pc.type === "doghouse" ? 1.7 : 2.95);
+    bar.visible = false;
+    g.add(bar);
+    pc.bar = bar;
+    /* fade support: clone materials so dollhouse fading is per-piece */
+    pc.fadeMats = [];
+    g.traverse(function (o) {
+      if (!o.isMesh || o === bar) return;
+      o.material = o.material.clone();
+      pc.fadeMats.push(o.material);
+    });
+    pc.group = g;
+    world.add(g);
+    return g;
+  }
+  function baseSyncPieceBar(pc) {
+    if (!pc.bar) return;
+    var frac = Math.max(0, pc.hp) / Math.max(1, pc.maxHp);
+    pc.bar.scale.set(Math.max(0.03, 1.15 * frac), 0.17, 1);
+    pc.bar.material.color.setHex(frac > 0.55 ? 0x7ec850
+      : frac > 0.28 ? 0xf2b544 : 0xe4572e);
+  }
+  function basePieceCollider(pc) {
+    var cx = baseCellCenter(pc.gx), cz = baseCellCenter(pc.gz);
+    var def = basePieceDef(pc.type);
+    var col = null;
+    if (def && def.edge) {
+      var alongX = pc.rot % 2 === 0;
+      col = collideBox(cx, cz, alongX ? 1.0 : 0.24, alongX ? 0.24 : 1.0);
+      col.y0 = pc.level * BASE_LEVEL_H;
+      col.y1 = col.y0 + (def.low ? 1.35 : BASE_LEVEL_H);
+    } else if (pc.type === "bed" || pc.type === "doghouse" ||
+               pc.type === "homepost") {
+      var sideways = pc.rot % 2 === 1;
+      var hw = pc.type === "homepost" ? 0.32 : sideways ? 0.95 : 0.62;
+      var hd = pc.type === "homepost" ? 0.32 : sideways ? 0.62 : 0.95;
+      if (pc.type === "doghouse") { hw = 0.78; hd = 0.78; }
+      col = collideBox(cx, cz, hw, hd);
+      col.y0 = 0; col.y1 = 1.4;
+    }
+    pc.collider = col;
+    return col;
+  }
+  function baseDoorColliderSync(pc) {
+    if (!pc.collider || !(pc.type === "door" || pc.type === "gate")) return;
+    var cx = baseCellCenter(pc.gx), cz = baseCellCenter(pc.gz);
+    var alongX = pc.rot % 2 === 0;
+    if (pc.openAmt > 0.55) {
+      /* panel swung aside: only the hinge post blocks */
+      var hx = alongX ? cx - 0.85 : cx, hz = alongX ? cz : cz - 0.85;
+      pc.collider.minX = hx - 0.22; pc.collider.maxX = hx + 0.22;
+      pc.collider.minZ = hz - 0.22; pc.collider.maxZ = hz + 0.22;
+    } else {
+      pc.collider.minX = cx - (alongX ? 1.0 : 0.24);
+      pc.collider.maxX = cx + (alongX ? 1.0 : 0.24);
+      pc.collider.minZ = cz - (alongX ? 0.24 : 1.0);
+      pc.collider.maxZ = cz + (alongX ? 0.24 : 1.0);
+    }
+  }
+  function spawnBasePiece(type, gx, gz, rot, level, tier, hp, uid) {
+    var pc = {
+      uid: uid || ("b" + (baseUidSeq++)),
+      type: type, gx: gx, gz: gz, rot: ((rot % 4) + 4) % 4,
+      level: level || 0, tier: tier || 0,
+      x: baseCellCenter(gx), z: baseCellCenter(gz),
+      maxHp: baseMaxHp(type, tier || 0),
+      open: 0, openAmt: 0, locked: false, access: [], shake: 0,
+      bornAt: typeof elapsed !== "undefined" ? elapsed : 0,
+      group: null, collider: null, pivot: null, bar: null, fadeMats: []
+    };
+    pc.hp = hp == null ? pc.maxHp
+      : Math.max(1, Math.min(pc.maxHp, hp));
+    buildBasePieceMesh(pc);
+    basePieceCollider(pc);
+    baseSyncPieceBar(pc);
+    BASE_PIECES.push(pc);
+    if (type === "bed") BASE.bed = { x: pc.x, z: pc.z, uid: pc.uid };
+    if (type === "doghouse") BASE.dogSpot = { x: pc.x, z: pc.z + 1.5, uid: pc.uid };
+    if (type === "homepost") BASE.homePoint = { x: pc.x, z: pc.z, uid: pc.uid };
+    return pc;
+  }
+  function removeBasePiece(pc) {
+    var i = BASE_PIECES.indexOf(pc);
+    if (i >= 0) BASE_PIECES.splice(i, 1);
+    if (pc.collider) {
+      var ci = boxColliders.indexOf(pc.collider);
+      if (ci >= 0) boxColliders.splice(ci, 1);
+    }
+    if (pc.group) world.remove(pc.group);
+    if (BASE.bed && BASE.bed.uid === pc.uid) BASE.bed = null;
+    if (BASE.dogSpot && BASE.dogSpot.uid === pc.uid) BASE.dogSpot = null;
+    if (BASE.homePoint && BASE.homePoint.uid === pc.uid) BASE.homePoint = null;
+  }
+  function basePieceByUid(uid) {
+    for (var i = 0; i < BASE_PIECES.length; i++)
+      if (BASE_PIECES[i].uid === uid) return BASE_PIECES[i];
+    return null;
+  }
+  function nearestBasePiece(maxD, types) {
+    var best = null, bestD = maxD || 3.4;
+    BASE_PIECES.forEach(function (pc) {
+      if (types && types.indexOf(pc.type) < 0) return;
+      var d = Math.hypot(pc.x - P.x, pc.z - P.z);
+      if (d < bestD) { bestD = d; best = pc; }
+    });
+    return best;
+  }
+
+  /* ---------- claim flag ---------- */
+  function buildClaimFlag() {
+    if (BASE.flagGroup) { world.remove(BASE.flagGroup); BASE.flagGroup = null; }
+    if (!BASE.claimed) return;
+    var g = new THREE.Group();
+    g.position.set(BASE.x, groundYAt(BASE.x, BASE.z), BASE.z);
+    world.add(g);
+    cyl(g, 0.05, 0.07, 3.1, mat(0x6b4a3a, 0.9), 0, 1.55, 0, 9);
+    ball(g, 0.1, mat(0xd9b45c, 0.3, 0.8), 0, 3.16, 0);
+    var flag = box(g, 1.05, 0.62, 0.04, mat(0xe4572e, 0.85), 0.55, 2.72, 0);
+    flag.castShadow = false;
+    box(g, 0.34, 0.34, 0.05, mat(0xffd166, 0.85), 0.55, 2.72, 0.01)
+      .castShadow = false;
+    box(g, 0.9, 0.5, 0.9, mat(0x8a6a4a, 0.92), 0, 0.25, 0);
+    BASE.flagGroup = g;
+    BASE.flagCloth = flag;
+  }
+  function claimBaseAt(x, z, ownerId) {
+    var zone = zoneOf(x, z);
+    BASE.claimed = true;
+    BASE.x = x; BASE.z = z;
+    BASE.building = zone ? zone.name : null;
+    BASE.owner = ownerId || LOCAL_PLAYER_ID;
+    if (BASE.access.indexOf(BASE.owner) < 0) BASE.access.push(BASE.owner);
+    buildClaimFlag();
+    baseTouch();
+  }
+  function clearBase(keepStash) {
+    BASE_PIECES.slice().forEach(removeBasePiece);
+    BASE.claimed = false; BASE.building = null;
+    BASE.bed = null; BASE.dogSpot = null; BASE.homePoint = null;
+    BASE.access = []; BASE.raidActive = false; BASE.raidLeft = 0;
+    if (!keepStash) BASE.ownStash = null;
+    buildClaimFlag();
+    BASE.rev++;
+  }
+
+  /* ---------- placement validity ---------- */
+  function baseSupportOk(type, gx, gz, level) {
+    if (level === 0 && type !== "roof") return true;
+    var below = level === 0 ? 0 : level - 1;
+    var spots = [[gx, gz], [gx - 1, gz], [gx + 1, gz], [gx, gz - 1], [gx, gz + 1]];
+    for (var i = 0; i < spots.length; i++) {
+      var sx = spots[i][0], sz = spots[i][1];
+      for (var j = 0; j < BASE_PIECES.length; j++) {
+        var pc = BASE_PIECES[j];
+        if (pc.gx !== sx || pc.gz !== sz) continue;
+        if (type === "roof") {
+          if (pc.level === below &&
+              ["wall", "window", "door"].indexOf(pc.type) >= 0) return true;
+          if (BASE.building && level === 0) return true;
+        } else if (pc.level === below &&
+            ["wall", "window", "door", "floor", "stairs"].indexOf(pc.type) >= 0)
+          return true;
+        else if (pc.level === level && pc.type === "floor" && sx === gx && sz === gz)
+          return true;
+      }
+    }
+    /* upper floor can also hang off the claimed building itself */
+    if (BASE.building && level === 1) {
+      var b = null;
+      buildings.forEach(function (bb) { if (bb.name === BASE.building) b = bb; });
+      if (b && Math.abs(baseCellCenter(gx) - b.cx) < b.hw + 1 &&
+          Math.abs(baseCellCenter(gz) - b.cz) < b.hd + 1) return true;
+    }
+    return false;
+  }
+  function basePlacement(type, gx, gz, rot, level) {
+    var cx = baseCellCenter(gx), cz = baseCellCenter(gz);
+    var def = basePieceDef(type);
+    if (!def) return { ok: false, reason: "unknown piece" };
+    if (type === "claim") {
+      if (BASE.claimed) return { ok: false,
+        reason: "already claimed — abandon it at the flag first" };
+      if (onRoad(cx, cz)) return { ok: false, reason: "not on the road" };
+      if (Math.hypot(cx + 19, cz - 44) < 5.5)
+        return { ok: false, reason: "too close to the pond" };
+      if (isBlocked(cx, cz, 0.55)) return { ok: false,
+        reason: "no room for the flag there" };
+      if (Math.hypot(cx - P.x, cz - P.z) < 0.9)
+        return { ok: false, reason: "step back a little" };
+      return { ok: true, reason: zoneOf(cx, cz)
+        ? "claim " + zoneOf(cx, cz).name : "claim this homestead" };
+    }
+    if (!BASE.claimed) return { ok: false, reason: "plant a claim flag first" };
+    if (BASE_PIECES.length >= BASE_MAX_PIECES)
+      return { ok: false, reason: "base piece cap reached" };
+    if (!baseInsideRadius(cx, cz))
+      return { ok: false, reason: "outside your claim (30 units from the flag)" };
+    if (onRoad(cx, cz)) return { ok: false, reason: "not on the road" };
+    if (Math.hypot(cx + 19, cz - 44) < 5.5)
+      return { ok: false, reason: "too close to the pond" };
+    if ((type === "bed" || type === "doghouse" || type === "homepost" ||
+         type === "stairs") && level > 0)
+      return { ok: false, reason: def.name + " goes on the ground level" };
+    var slot = baseSlotFor(type, rot);
+    if (basePieceAt(gx, gz, level, slot))
+      return { ok: false, reason: "that spot is taken — rotate or move" };
+    if (!baseSupportOk(type, gx, gz, level))
+      return { ok: false, reason: type === "roof"
+        ? "roof needs walls under it" : "needs support below (wall/floor/stairs)" };
+    /* footprint must be clear of the existing world at its height */
+    var bodyY = level * BASE_LEVEL_H;
+    var samples = [[cx, cz]];
+    if (def.edge) {
+      var alongX = rot % 2 === 0;
+      samples.push(alongX ? [cx - 0.8, cz] : [cx, cz - 0.8]);
+      samples.push(alongX ? [cx + 0.8, cz] : [cx, cz + 0.8]);
+    }
+    for (var i = 0; i < samples.length; i++) {
+      if (isBlocked(samples[i][0], samples[i][1],
+          def.edge ? 0.2 : 0.55, null, bodyY))
+        return { ok: false, reason: "blocked — furniture, a wall, or a vehicle is there" };
+    }
+    if (def.edge || type === "bed" || type === "doghouse" ||
+        type === "homepost") {
+      if (Math.hypot(cx - P.x, cz - P.z) < 0.85 &&
+          (P.yLevel || 0) === level)
+        return { ok: false, reason: "you're standing there — step back" };
+    }
+    return { ok: true, reason: "ready" };
+  }
+
+  /* ---------- build mode + ghost ---------- */
+  var buildBarEl = document.getElementById("buildBar");
+  var buildInfoEl = document.getElementById("buildInfo");
+  var buildTitleEl = document.getElementById("buildTitle");
+  var buildPiecesEl = document.getElementById("buildPieces");
+  var buildPlaceBtnEl = document.getElementById("buildPlaceBtn");
+  var buildLevelBtnEl = document.getElementById("buildLevelBtn");
+  function enterBuildMode(piece) {
+    if (G.dead || drivingCar) { toast("On foot only — park first"); return false; }
+    ensureAudio();
+    closeMenu(); closeSettings(); closeInvPanel();
+    BUILD_MODE.on = true;
+    BUILD_MODE.piece = piece || (BASE.claimed ? "wall" : "claim");
+    BUILD_MODE.level = 0;
+    if (buildBarEl) buildBarEl.hidden = false;
+    BUILD_MODE.sig = "";
+    renderBuildBar(true);
+    updateBuildGhost(true);
+    toast(BASE.claimed
+      ? "Build mode — face a spot, ghost shows placement. Rotate, then Build."
+      : "Build mode — face inside a house (or open ground) and plant the claim flag.");
+    return true;
+  }
+  function exitBuildMode() {
+    BUILD_MODE.on = false;
+    if (buildBarEl) buildBarEl.hidden = true;
+    if (BUILD_MODE.ghost) {
+      world.remove(BUILD_MODE.ghost);
+      BUILD_MODE.ghost = null; BUILD_MODE.ghostKey = "";
+    }
+  }
+  function buildGhostTarget() {
+    var fx = Math.sin(P.angle), fz = Math.cos(P.angle);
+    var tx = P.x + fx * 2.7, tz = P.z + fz * 2.7;
+    return { gx: baseSnap(tx), gz: baseSnap(tz) };
+  }
+  function updateBuildGhost(force) {
+    if (!BUILD_MODE.on) return;
+    if (BASE.claimed && BUILD_MODE.piece === "claim")
+      BUILD_MODE.piece = "wall";
+    var t = buildGhostTarget();
+    BUILD_MODE.gx = t.gx; BUILD_MODE.gz = t.gz;
+    var type = BUILD_MODE.piece;
+    var place = basePlacement(type, t.gx, t.gz, BUILD_MODE.rot, BUILD_MODE.level);
+    var costs = baseCosts(type);
+    BUILD_MODE.valid = place.ok;
+    BUILD_MODE.reason = place.reason;
+    BUILD_MODE.afford = canCraftCost(costs);
+    var key = [type, BUILD_MODE.rot, BUILD_MODE.level].join("|");
+    if (force || key !== BUILD_MODE.ghostKey) {
+      BUILD_MODE.ghostKey = key;
+      if (BUILD_MODE.ghost) world.remove(BUILD_MODE.ghost);
+      var fake = { type: type, gx: t.gx, gz: t.gz, rot: BUILD_MODE.rot,
+                   level: BUILD_MODE.level, tier: 0, hp: 100, maxHp: 100 };
+      /* claim ghost is a flag, not a piece mesh */
+      if (type === "claim") {
+        var cg = new THREE.Group();
+        cyl(cg, 0.05, 0.07, 3.1, mat(0x6b4a3a, 0.9), 0, 1.55, 0, 9);
+        box(cg, 1.05, 0.62, 0.04, mat(0xe4572e, 0.85), 0.55, 2.72, 0);
+        box(cg, 0.9, 0.5, 0.9, mat(0x8a6a4a, 0.92), 0, 0.25, 0);
+        BUILD_MODE.ghost = cg;
+        world.add(cg);
+      } else {
+        buildBasePieceMesh(fake);
+        BUILD_MODE.ghost = fake.group;
+        if (fake.bar) fake.bar.visible = false;
+      }
+      BUILD_MODE.ghost.traverse(function (o) {
+        if (!o.isMesh) return;
+        o.castShadow = false; o.receiveShadow = false;
+        o.material = o.material.clone();
+        o.material.transparent = true;
+        o.material.depthWrite = false;
+      });
+    }
+    var cx = baseCellCenter(t.gx), cz = baseCellCenter(t.gz);
+    BUILD_MODE.ghost.position.set(cx,
+      type === "claim" ? groundYAt(cx, cz) : BUILD_MODE.level * BASE_LEVEL_H, cz);
+    BUILD_MODE.ghost.rotation.y = BUILD_MODE.rot * Math.PI / 2;
+    var tint = !place.ok ? 0xe4572e : !BUILD_MODE.afford ? 0xf2b544 : 0x7ec850;
+    BUILD_MODE.ghost.traverse(function (o) {
+      if (!o.isMesh) return;
+      o.material.opacity = 0.45 + Math.sin(
+        (typeof elapsed !== "undefined" ? elapsed : 0) * 5) * 0.08;
+      if (o.material.emissive) {
+        o.material.emissive.setHex(tint);
+        o.material.emissiveIntensity = 0.35;
+      }
+    });
+    renderBuildBar(false);
+  }
+  function renderBuildBar(force) {
+    if (!BUILD_MODE.on || !buildBarEl) return;
+    var type = BUILD_MODE.piece, def = basePieceDef(type);
+    var costs = baseCosts(type);
+    var sig = [type, BUILD_MODE.rot, BUILD_MODE.level, BUILD_MODE.valid,
+      BUILD_MODE.afford, BUILD_MODE.reason,
+      costs.map(function (c) { return craftCount(c.id); }).join("/"),
+      BASE.claimed ? 1 : 0, BASE_PIECES.length].join("|");
+    if (!force && sig === BUILD_MODE.sig) return;
+    BUILD_MODE.sig = sig;
+    if (buildTitleEl) buildTitleEl.textContent =
+      BASE.claimed ? "BUILD · " + BASE_PIECES.length + " pieces" : "CLAIM A HOME";
+    if (buildInfoEl) buildInfoEl.textContent = def.name + " — " +
+      baseCostLabel(costs) + " · have " + baseHaveLabel(costs) +
+      (def.note ? " · " + def.note : "") +
+      " · " + (BUILD_MODE.valid
+        ? (BUILD_MODE.afford ? "✓ " + BUILD_MODE.reason
+           : "need more materials")
+        : "✕ " + BUILD_MODE.reason);
+    if (buildPiecesEl) {
+      buildPiecesEl.innerHTML = "";
+      BASE_PIECE_ORDER.forEach(function (pt) {
+        if (pt === "claim" && BASE.claimed) return;
+        if (pt !== "claim" && !BASE.claimed) return;
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = pt === type ? "sel" : "";
+        btn.innerHTML = basePieceDef(pt).short + "<small>" +
+          baseCostLabel(baseCosts(pt)) + "</small>";
+        bindAction(btn, function () {
+          BUILD_MODE.piece = pt;
+          BUILD_MODE.sig = "";
+          updateBuildGhost(true);
+        }, { scroll: true });
+        buildPiecesEl.appendChild(btn);
+      });
+    }
+    if (buildLevelBtnEl) buildLevelBtnEl.textContent =
+      "Level: " + (BUILD_MODE.level ? "Upper" : "Ground");
+    if (buildPlaceBtnEl) {
+      buildPlaceBtnEl.textContent = type === "claim" ? "Plant flag"
+        : "Build " + def.short.toLowerCase();
+      buildPlaceBtnEl.disabled = !(BUILD_MODE.valid && BUILD_MODE.afford);
+    }
+  }
+  function placeBuildPiece() {
+    ensureAudio();
+    if (!BUILD_MODE.on || G.dead || drivingCar) return false;
+    updateBuildGhost(false);
+    var type = BUILD_MODE.piece;
+    var gx = BUILD_MODE.gx, gz = BUILD_MODE.gz;
+    var rot = BUILD_MODE.rot, level = BUILD_MODE.level;
+    var place = basePlacement(type, gx, gz, rot, level);
+    if (!place.ok) { toast("Can't build there — " + place.reason); return false; }
+    var costs = baseCosts(type);
+    if (!canCraftCost(costs)) {
+      toast(basePieceDef(type).name + " needs " + baseCostLabel(costs) +
+        " — have " + baseHaveLabel(costs));
+      tone(240, 190, 0.1, "square", 0.05);
+      return false;
+    }
+    var paid = payCraftCost(costs);
+    if (COOP && COOP.mode === "guest")
+      BUILD_MODE.lastPaid = { act: type === "claim" ? "claim" : "build",
+                              costs: costs };
+    var cx = baseCellCenter(gx), cz = baseCellCenter(gz);
+    if (type === "claim") {
+      claimBaseAt(cx, cz, LOCAL_PLAYER_ID);
+      if (COOP && COOP.mode === "guest")
+        coopSend({ t: "base", act: "claim", x: cx, z: cz });
+      spawnChips(cx, 1.2, cz, 10);
+      tone(520, 780, 0.16, "sine", 0.08);
+      tone(780, 1040, 0.2, "sine", 0.08, 0.14);
+      addXP("builder", basePieceDef(type).xp);
+      toast("Home claimed" + (BASE.building ? " — " + BASE.building : "") +
+        "! Build walls, a door and a bed. Raids come at night." +
+        storagePaidNote(paid));
+      BUILD_MODE.piece = "wall";
+    } else {
+      /* one bed / doghouse / home post: re-placing moves it */
+      if (type === "bed" || type === "doghouse" || type === "homepost") {
+        BASE_PIECES.slice().forEach(function (pc) {
+          if (pc.type === type) removeBasePiece(pc);
+        });
+      }
+      var pc = spawnBasePiece(type, gx, gz, rot, level, 0);
+      pc.access = [LOCAL_PLAYER_ID];
+      if (COOP && COOP.mode === "guest")
+        coopSend({ t: "base", act: "build", type: type, gx: gx, gz: gz,
+                   rot: rot, level: level, uid: pc.uid });
+      spawnChips(cx, level * BASE_LEVEL_H + 1.1, cz, 8);
+      tone(190, 120, 0.09, "square", 0.1);
+      tone(520, 760, 0.12, "sine", 0.06, 0.12);
+      addXP("builder", basePieceDef(type).xp);
+      toast(basePieceDef(type).name + " built (" + baseCostLabel(costs) +
+        ") · Builder Lv" + builderLevel() + storagePaidNote(paid));
+      baseTouch();
+    }
+    BUILD_MODE.sig = "";
+    updateBuildGhost(true);
+    updateHUD();
+    saveGame();
+    return true;
+  }
+  if (buildPlaceBtnEl) bindAction(buildPlaceBtnEl, placeBuildPiece);
+  var buildRotateBtnEl = document.getElementById("buildRotateBtn");
+  if (buildRotateBtnEl) bindAction(buildRotateBtnEl, function () {
+    BUILD_MODE.rot = (BUILD_MODE.rot + 1) % 4;
+    BUILD_MODE.sig = "";
+    tone(440, 560, 0.06, "sine", 0.04);
+    updateBuildGhost(true);
+  });
+  if (buildLevelBtnEl) bindAction(buildLevelBtnEl, function () {
+    BUILD_MODE.level = BUILD_MODE.level ? 0 : 1;
+    BUILD_MODE.sig = "";
+    tone(440, 560, 0.06, "sine", 0.04);
+    updateBuildGhost(true);
+  });
+  var buildDoneBtnEl = document.getElementById("buildDoneBtn");
+  if (buildDoneBtnEl) bindAction(buildDoneBtnEl, function () {
+    exitBuildMode();
+    toast(BASE.claimed
+      ? "Base: " + BASE_PIECES.length + " pieces. Tap BUILD by the flag to add more."
+      : "No claim yet — gear menu → Base building when you're ready.");
+  });
+
+  /* ---------- doors / gates / locks ---------- */
+  function baseDoorAccess(pc, pid) {
+    pid = pid || LOCAL_PLAYER_ID;
+    if (!pc.locked) return true;
+    return pc.access.indexOf(pid) >= 0 || BASE.access.indexOf(pid) >= 0 &&
+      pc.access.indexOf("party") >= 0;
+  }
+  function toggleBaseDoor(pc) {
+    ensureAudio();
+    if (G.dead || !pc) return false;
+    if (pc.locked && !baseDoorAccess(pc)) {
+      toast("Locked — " + (pc.type === "gate" ? "gate" : "door") +
+        " access is per-survivor. Ask the owner to grant party access " +
+        "(tap it → piece menu).");
+      tone(240, 190, 0.1, "square", 0.05);
+      return false;
+    }
+    if (pc.open > 0) {
+      var blocked = Math.hypot(pc.x - P.x, pc.z - P.z) < 0.85;
+      zombies.forEach(function (z) {
+        if (z.alive && Math.hypot(pc.x - z.x, pc.z - z.z) < 0.85)
+          blocked = true;
+      });
+      if (blocked) { toast("Someone's in the doorway!"); return false; }
+    }
+    pc.open = pc.open > 0 ? 0 : 1;
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "base", act: "door", uid: pc.uid, open: pc.open });
+    tone(pc.open ? 150 : 110, pc.open ? 90 : 60, 0.18, "square", 0.07);
+    toast((pc.type === "gate" ? "Gate" : "Door") +
+      (pc.open ? " open." : " closed. That'll hold them."));
+    BASE.rev++;
+    return true;
+  }
+
+  /* ---------- upgrade / repair / dismantle ---------- */
+  function baseUpgradeCosts(pc) {
+    return pc.tier === 0 ? [{ id: "metal", qty: 4 }]
+      : pc.tier === 1 ? [{ id: "metal", qty: 6 }, { id: "springs", qty: 1 }]
+      : null;
+  }
+  function baseRepairCosts(pc) {
+    return pc.tier === 0 ? [{ id: "planks", qty: 1 }]
+      : [{ id: "metal", qty: 1 }];
+  }
+  function applyBaseUpgrade(pc) {
+    if (pc.tier >= 2) return false;
+    var frac = pc.hp / Math.max(1, pc.maxHp);
+    pc.tier++;
+    pc.maxHp = baseMaxHp(pc.type, pc.tier);
+    pc.hp = Math.max(1, Math.round(pc.maxHp * Math.max(frac, 0.85)));
+    var gx = pc.gx, gz = pc.gz, rot = pc.rot, level = pc.level;
+    var uid = pc.uid, open = pc.open, locked = pc.locked, access = pc.access;
+    removeBasePiece(pc);
+    var npc2 = spawnBasePiece(pc.type, gx, gz, rot, level, pc.tier, pc.hp, uid);
+    npc2.open = open; npc2.openAmt = open; npc2.locked = locked;
+    npc2.access = access;
+    if (npc2.pivot) npc2.pivot.rotation.y = open * 1.85;
+    baseDoorColliderSync(npc2);
+    return npc2;
+  }
+  function upgradeBasePiece(pc) {
+    ensureAudio();
+    if (!pc || G.dead || drivingCar) return false;
+    var costs = baseUpgradeCosts(pc);
+    if (!costs) { toast("Already scrap-armor — top tier"); return false; }
+    if (!canCraftCost(costs)) {
+      toast("Upgrade to " + BASE_TIER_NAMES[pc.tier + 1] + " needs " +
+        baseCostLabel(costs) + " — have " + baseHaveLabel(costs));
+      return false;
+    }
+    var paid = payCraftCost(costs);
+    if (COOP && COOP.mode === "guest")
+      BUILD_MODE.lastPaid = { act: "upgrade", costs: costs };
+    var upgraded = applyBaseUpgrade(pc);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "base", act: "upgrade", uid: pc.uid });
+    spawnChips(pc.x, 1.3, pc.z, 10);
+    tone(320, 520, 0.14, "square", 0.07);
+    addXP("builder", 14);
+    toast(basePieceDef(pc.type).name + " upgraded to " +
+      BASE_TIER_NAMES[upgraded.tier] + " (" + Math.round(upgraded.hp) +
+      "/" + upgraded.maxHp + " HP)" + storagePaidNote(paid));
+    if (typeof menuState !== "undefined" && menuState.kind === "piece")
+      menuState.ref = upgraded;
+    baseTouch(); updateHUD(); saveGame();
+    return true;
+  }
+  function repairBasePiece(pc) {
+    ensureAudio();
+    if (!pc || G.dead || drivingCar) return false;
+    if (pc.hp >= pc.maxHp) { toast("No damage to repair"); return false; }
+    var costs = baseRepairCosts(pc);
+    if (!canCraftCost(costs)) {
+      toast("Repair needs " + baseCostLabel(costs) + " — have " +
+        baseHaveLabel(costs));
+      return false;
+    }
+    var paid = payCraftCost(costs);
+    var restore = Math.round(pc.maxHp * 0.45 *
+      (1 + (builderLevel() - 1) * 0.1));
+    pc.hp = Math.min(pc.maxHp, pc.hp + restore);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "base", act: "repair", uid: pc.uid, amt: restore });
+    spawnChips(pc.x, 1.1, pc.z, 7);
+    tone(190, 120, 0.09, "square", 0.1);
+    tone(520, 760, 0.12, "sine", 0.06, 0.12);
+    addXP("builder", 6);
+    toast(basePieceDef(pc.type).name + " repaired +" + restore +
+      " HP (" + Math.round(pc.hp) + "/" + pc.maxHp + ")" +
+      storagePaidNote(paid));
+    baseSyncPieceBar(pc);
+    baseTouch(); updateHUD(); saveGame();
+    return true;
+  }
+  function baseRefund(pc) {
+    /* partial refund: half the build cost, rounded down;
+       overflow drops in a gear box at your feet */
+    var notes = [];
+    baseCosts(pc.type).forEach(function (c) {
+      var qty = Math.floor(c.qty / 2);
+      if (qty <= 0) return;
+      var gain = addItemOrDrop(c.id, qty);
+      notes.push("+" + qty + " " + itemDef(c.id).name.toLowerCase() +
+        (gain.note ? " (dropped — bag full)" : ""));
+    });
+    /* upgrade materials partly come back too */
+    if (pc.tier >= 1) {
+      var g1 = addItemOrDrop("metal", 2);
+      notes.push("+2 metal" + (g1.note ? " (dropped)" : ""));
+    }
+    if (pc.tier >= 2) {
+      var g2 = addItemOrDrop("metal", 3);
+      notes.push("+3 metal" + (g2.note ? " (dropped)" : ""));
+    }
+    return notes.join(" · ");
+  }
+  function dismantleBasePiece(pc) {
+    ensureAudio();
+    if (!pc || G.dead || drivingCar) return false;
+    if (COOP && COOP.mode === "guest") {
+      /* host removes it; refund arrives on ack so it can't dupe */
+      coopSend({ t: "base", act: "dismantle", uid: pc.uid });
+      toast("Dismantling " + basePieceDef(pc.type).name.toLowerCase() + "…");
+      closeMenu();
+      return true;
+    }
+    var refund = baseRefund(pc);
+    spawnChips(pc.x, 0.9, pc.z, 10);
+    removeBasePiece(pc);
+    tone(320, 180, 0.14, "square", 0.08);
+    toast(basePieceDef(pc.type).name + " dismantled" +
+      (refund ? " — salvaged " + refund : ""));
+    closeMenu();
+    baseTouch(); updateHUD(); saveGame();
+    return true;
+  }
+  function damageBasePiece(pc, dmg, byZombie) {
+    if (!pc || BASE_PIECES.indexOf(pc) < 0) return false;
+    pc.hp -= dmg;
+    pc.shake = 1;
+    spawnChips(pc.x, 1.2, pc.z, 4);
+    baseSyncPieceBar(pc);
+    if (pc.hp <= 0) {
+      var name = basePieceDef(pc.type).name;
+      spawnChips(pc.x, 1.0, pc.z, 14);
+      removeBasePiece(pc);
+      tone(240, 60, 0.35, "square", 0.12);
+      toast("Your " + name.toLowerCase() + " was smashed down!");
+      if (COOP && COOP.mode === "host")
+        coopBroadcast({ t: "toast",
+          msg: "A base " + name.toLowerCase() + " was smashed down!" });
+      baseTouch(); saveGame();
+      return true;
+    }
+    BASE.rev++;
+    return false;
+  }
+
+  /* ---------- bed: sleep + respawn ---------- */
+  function baseSleepBlocker() {
+    if (!BASE.bed) return "no bed placed";
+    if (Math.hypot(BASE.bed.x - P.x, BASE.bed.z - P.z) > 3.6)
+      return "stand by your bed";
+    if (BASE.raidActive) return "not during a raid — defend the base!";
+    var near = zombies.some(function (z) {
+      return z.alive && Math.hypot(z.x - P.x, z.z - P.z) < 12;
+    });
+    if (near) return "zombies too close to sleep";
+    if (G.hunger < 15) return "too hungry — eat first (sleep costs hunger)";
+    return null;
+  }
+  function applySleepEffects() {
+    G.hunger = Math.max(5, G.hunger - 25);
+    G.health = Math.min(100, G.health + 35);
+    G.bleeding = false;
+  }
+  function sleepAtBed() {
+    ensureAudio();
+    if (G.dead || drivingCar) return false;
+    var blocker = baseSleepBlocker();
+    if (blocker) { toast("Can't sleep — " + blocker); return false; }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "base", act: "sleep" });
+      toast("Asking the party to sleep…");
+      closeMenu();
+      return true;
+    }
+    applySleepEffects();
+    /* wake at dawn; updateCycle's dawn branch rolls the day,
+       respawns the dead and ends any raid */
+    G.phaseT = 0.99;
+    BASE.raidActive = false; BASE.raidLeft = 0;
+    zombies.forEach(function (z) { z.raid = false; z.attractT = 0; });
+    if (COOP && COOP.mode === "host")
+      coopBroadcast({ t: "slept" });
+    tone(392, 392, 0.3, "sine", 0.06);
+    tone(587, 587, 0.4, "sine", 0.06, 0.35);
+    toast("You sleep at home and wake at dawn — hunger spent, " +
+      "health back. Day " + (G.day + 1) + " begins.");
+    closeMenu();
+    updateHUD(); saveGame();
+    return true;
+  }
+
+  /* ---------- menus (flag / piece / bed) ---------- */
+  function baseMenuDef(kind, ref) {
+    if (kind === "bed") {
+      var blocker = baseSleepBlocker();
+      var bedPc = BASE.bed ? basePieceByUid(BASE.bed.uid) : null;
+      return { title: "Bed — home", items: [
+        { label: "Sleep until dawn",
+          small: blocker ? "can't sleep — " + blocker
+            : "costs 25 hunger · +35 health · stops bleeding · " +
+              "the whole party sleeps in co-op",
+          disabled: !!blocker,
+          fn: function () { menuState.confirm = null; sleepAtBed(); } },
+        { label: "Respawn point set here",
+          small: "die out there and you wake up at home, gear kept",
+          disabled: true, fn: function () {} },
+        bedPc ? { label: menuState.confirm === "bedOut"
+            ? "Tap again to dismantle bed" : "Dismantle bed",
+          small: "partial refund · respawn returns to Maple Street",
+          cls: "danger" + (menuState.confirm === "bedOut" ? " confirm" : ""),
+          fn: function () {
+            if (menuState.confirm === "bedOut") dismantleBasePiece(bedPc);
+            else armConfirm("bedOut");
+          } } : { label: "Bed gone", small: "", disabled: true,
+          fn: function () {} }
+      ] };
+    }
+    if (kind === "piece" && ref) {
+      var pc = ref;
+      var def = basePieceDef(pc.type);
+      var items = [
+        { label: def.name + " — " + BASE_TIER_NAMES[pc.tier],
+          small: Math.round(pc.hp) + "/" + pc.maxHp + " HP" +
+            (pc.level ? " · upper level" : "") +
+            " · Builder Lv" + builderLevel() + " (" +
+            builderBenefitText() + ")",
+          disabled: true, fn: function () {} }
+      ];
+      var upCosts = baseUpgradeCosts(pc);
+      if (upCosts) items.push({
+        label: "Upgrade to " + BASE_TIER_NAMES[pc.tier + 1],
+        small: baseCostLabel(upCosts) + " · have " + baseHaveLabel(upCosts) +
+          " · HP " + pc.maxHp + " → " + baseMaxHp(pc.type, pc.tier + 1),
+        disabled: !canCraftCost(upCosts),
+        fn: function () { menuState.confirm = null; upgradeBasePiece(pc); renderMenu(true); }
+      });
+      if (pc.hp < pc.maxHp) {
+        var repCosts = baseRepairCosts(pc);
+        items.push({
+          label: "Repair +" + Math.round(pc.maxHp * 0.45 *
+            (1 + (builderLevel() - 1) * 0.1)) + " HP",
+          small: baseCostLabel(repCosts) + " · have " + baseHaveLabel(repCosts),
+          disabled: !canCraftCost(repCosts),
+          fn: function () { menuState.confirm = null; repairBasePiece(pc); renderMenu(true); }
+        });
+      }
+      if (pc.type === "door" || pc.type === "gate") {
+        items.push({
+          label: pc.locked ? "Unlock for everyone" : "Lock (only me)",
+          small: pc.locked
+            ? "locked — access: " + (pc.access.join(", ") || "nobody")
+            : "per-survivor access, like vehicle locks",
+          fn: function () {
+            menuState.confirm = null;
+            pc.locked = !pc.locked;
+            if (pc.locked && pc.access.indexOf(LOCAL_PLAYER_ID) < 0)
+              pc.access.push(LOCAL_PLAYER_ID);
+            if (COOP && COOP.mode === "guest")
+              coopSend({ t: "base", act: "lock", uid: pc.uid,
+                         locked: pc.locked });
+            toast(pc.locked ? "Locked — only you (and granted party) can open it"
+              : "Unlocked for everyone");
+            BASE.rev++; saveGame(); renderMenu(true);
+          }
+        });
+        if (pc.locked) items.push({
+          label: "Grant party access",
+          small: "everyone in the co-op party can open this " + pc.type,
+          fn: function () {
+            menuState.confirm = null;
+            if (pc.access.indexOf("party") < 0) pc.access.push("party");
+            if (COOP && COOP.mode) {
+              if (BASE.access.indexOf("local") < 0) BASE.access.push("local");
+              Object.keys(COOP.guests || {}).forEach(function (id) {
+                if (BASE.access.indexOf(id) < 0) BASE.access.push(id);
+              });
+              if (COOP.mode === "guest")
+                coopSend({ t: "base", act: "grant", uid: pc.uid });
+            }
+            toast("Party access granted");
+            BASE.rev++; saveGame(); renderMenu(true);
+          }
+        });
+      }
+      items.push({
+        label: menuState.confirm === "pieceOut"
+          ? "Tap again to dismantle" : "Dismantle " + def.name.toLowerCase(),
+        small: "partial refund (half the build cost, overflow drops at your feet)",
+        cls: "danger" + (menuState.confirm === "pieceOut" ? " confirm" : ""),
+        fn: function () {
+          if (menuState.confirm === "pieceOut") dismantleBasePiece(pc);
+          else armConfirm("pieceOut");
+        }
+      });
+      return { title: def.name, items: items };
+    }
+    if (kind === "base") {
+      var raidNote = BASE.raidActive
+        ? "RAID NOW — " + BASE.raidLeft + " of " + BASE.raidTotal + " left!"
+        : G.label === "Night" || G.label === "Dusk"
+          ? "raids come at night, scaled to base size + day"
+          : "next raid tonight if the base stands";
+      return { title: "Home base" +
+          (BASE.building ? " — " + BASE.building : ""), items: [
+        { label: BASE_PIECES.length + " pieces · Builder Lv" + builderLevel(),
+          small: raidNote + (BASE.bed ? " · bed set" : " · no bed yet") +
+            (BASE.dogSpot ? " · Biscuit's doghouse" : "") +
+            (BASE.homePoint ? " · follower home post" : ""),
+          disabled: true, fn: function () {} },
+        { label: "Build / add pieces",
+          small: "ghost preview · rotate · ground/upper level",
+          fn: function () { menuState.confirm = null; enterBuildMode(); } },
+        { label: "Grant party door access",
+          small: "party can open locked base doors + gates",
+          fn: function () {
+            menuState.confirm = null;
+            BASE_PIECES.forEach(function (pc) {
+              if ((pc.type === "door" || pc.type === "gate") &&
+                  pc.access.indexOf("party") < 0) pc.access.push("party");
+            });
+            if (COOP && COOP.mode) {
+              if (BASE.access.indexOf("local") < 0) BASE.access.push("local");
+              Object.keys(COOP.guests || {}).forEach(function (id) {
+                if (BASE.access.indexOf(id) < 0) BASE.access.push(id);
+              });
+              if (COOP.mode === "guest")
+                coopSend({ t: "base", act: "grantAll" });
+            }
+            toast("Party can open your locked doors and gates");
+            BASE.rev++; saveGame(); renderMenu(true);
+          }
+        },
+        { label: menuState.confirm === "abandon"
+            ? "Tap again — abandon base + all pieces" : "Abandon base",
+          small: "removes the flag and every piece, no refund",
+          cls: "danger" + (menuState.confirm === "abandon" ? " confirm" : ""),
+          fn: function () {
+            if (menuState.confirm !== "abandon") { armConfirm("abandon"); return; }
+            if (COOP && COOP.mode === "guest") {
+              coopSend({ t: "base", act: "abandon" });
+              toast("Asking the host to abandon the shared base…");
+            } else {
+              clearBase(false);
+              toast("Base abandoned — the town is wild again");
+              saveGame();
+            }
+            closeMenu();
+          }
+        }
+      ] };
+    }
+    return null;
+  }
+
+  /* ---------- interact options ---------- */
+  function baseInteractOptions(options) {
+    if (!BASE.claimed || BUILD_MODE.on) return;
+    var flagD = Math.hypot(BASE.x - P.x, BASE.z - P.z);
+    if (flagD < 3.4) options.push({
+      kind: "baseFlag", dist: flagD * 0.9, btn: "BASE",
+      cue: "<b>E / BASE</b> — home base (" + BASE_PIECES.length +
+        " pieces)" + (BASE.raidActive ? " · RAID " + BASE.raidLeft + " left!" : ""),
+      enabled: true
+    });
+    var doorPc = nearestBasePiece(3.3, ["door", "gate"]);
+    if (doorPc && (P.yLevel || 0) === doorPc.level) {
+      var lockedOut = doorPc.locked && !baseDoorAccess(doorPc);
+      options.push({
+        kind: "baseDoor", piece: doorPc,
+        dist: Math.hypot(doorPc.x - P.x, doorPc.z - P.z) * 0.82,
+        btn: lockedOut ? "LOCKED" : doorPc.open ? "CLOSE" : "OPEN",
+        cue: lockedOut
+          ? "<b>Locked</b> — base " + doorPc.type +
+            " · owner can grant party access"
+          : "<b>E / " + (doorPc.open ? "CLOSE" : "OPEN") + "</b> — base " +
+            doorPc.type + " (" + BASE_TIER_NAMES[doorPc.tier] + ", " +
+            Math.round(doorPc.hp) + "/" + doorPc.maxHp + " HP)",
+        enabled: true
+      });
+    }
+    if (BASE.bed) {
+      var bedD = Math.hypot(BASE.bed.x - P.x, BASE.bed.z - P.z);
+      if (bedD < 3.4) options.push({
+        kind: "baseBed", dist: bedD * 0.88, btn: "BED",
+        cue: "<b>E / BED</b> — sleep until dawn · respawn point",
+        enabled: true
+      });
+    }
+    var hurt = null, hurtD = 3.4;
+    BASE_PIECES.forEach(function (pc) {
+      if (pc.hp >= pc.maxHp) return;
+      var d = Math.hypot(pc.x - P.x, pc.z - P.z);
+      if (d < hurtD) { hurtD = d; hurt = pc; }
+    });
+    if (hurt) options.push({
+      kind: "basePiece", piece: hurt, dist: hurtD * 0.95, btn: "REPAIR",
+      cue: "<b>E / REPAIR</b> — " + basePieceDef(hurt.type).name +
+        " " + Math.round(hurt.hp) + "/" + hurt.maxHp + " HP · " +
+        baseCostLabel(baseRepairCosts(hurt)),
+      enabled: true
+    });
+  }
+
+  /* ---------- raids ---------- */
+  function baseRaidSize() {
+    var party = COOP && COOP.mode === "host" ? coopPlayerCount() : 1;
+    return Math.max(3, Math.min(12,
+      3 + Math.floor(BASE_PIECES.length / 8) +
+      Math.floor(Math.max(0, G.day - 1) / 2) + (party - 1)));
+  }
+  function startBaseRaid(early, why) {
+    if (!BASE.claimed || BASE.raidActive) return false;
+    if (COOP && COOP.mode === "guest") return false;
+    if (BASE.lastRaidDay === G.day && !early) return false;
+    var want = baseRaidSize();
+    /* recruit the farthest/dead zombies so the street elsewhere
+       keeps its own threats; raid zombies shamble in from a ring */
+    var pool = zombies.slice().sort(function (a, b) {
+      var da = a.alive ? Math.hypot(a.x - BASE.x, a.z - BASE.z) : 999;
+      var db = b.alive ? Math.hypot(b.x - BASE.x, b.z - BASE.z) : 999;
+      return db - da;
+    });
+    var spawned = 0;
+    for (var i = 0; i < pool.length && spawned < want; i++) {
+      var z = pool[i];
+      var ang = (spawned / want) * Math.PI * 2 + Math.random() * 0.7;
+      var ring = 27 + Math.random() * 7;
+      var zx = Math.max(BOUNDS.minX + 1, Math.min(BOUNDS.maxX - 1,
+        BASE.x + Math.sin(ang) * ring));
+      var zz = Math.max(BOUNDS.minZ + 1, Math.min(BOUNDS.maxZ - 1,
+        BASE.z + Math.cos(ang) * ring));
+      if (zoneOf(zx, zz)) { zx = BASE.x + Math.sin(ang) * 20; zz = BASE.z + Math.cos(ang) * 20; }
+      z.x = zx; z.z = zz; z.alive = true; z.deathT = 0;
+      z.group.visible = true; z.group.rotation.x = 0;
+      z.built.bar.visible = true;
+      var kind = "normal";
+      if (spawned === 0 && G.day >= 3 && BASE_PIECES.length >= 10) kind = "brute";
+      else if (spawned === 1 && G.day >= 2) kind = "screamer";
+      else if (Math.random() < 0.22) kind = "runner";
+      applyZombieKind(z, kind);
+      z.raid = true;
+      z.attractX = BASE.x; z.attractZ = BASE.z; z.attractT = 999;
+      spawned++;
+    }
+    if (!spawned) return false;
+    BASE.raidActive = true;
+    BASE.raidTotal = spawned;
+    BASE.raidLeft = spawned;
+    BASE.lastRaidDay = G.day;
+    var msg = (early ? "The raid comes early" + (why ? " — " + why : "") + "! "
+      : "Night raid! ") + spawned + " dead shamble toward your base" +
+      (BASE_PIECES.length >= 10 && G.day >= 3 ? " — and something big is with them" : "") +
+      ". Hold the doors!";
+    toast(msg);
+    tone(196, 98, 0.7, "sawtooth", 0.1);
+    tone(147, 73, 0.9, "sawtooth", 0.09, 0.35);
+    if (COOP && COOP.mode === "host")
+      coopBroadcast({ t: "toast", msg: msg });
+    BASE.rev++;
+    saveGame();
+    return true;
+  }
+  function baseGunfire(x, z) {
+    if (!BASE.claimed || BASE.raidActive) return;
+    if (COOP && COOP.mode === "guest") return;
+    if (G.danger < 2) return;
+    if (Math.hypot(x - BASE.x, z - BASE.z) > BASE_RADIUS + 8) return;
+    if (BASE.lastRaidDay === G.day) return;
+    startBaseRaid(true, "gunfire at home called them in");
+  }
+  function baseScreamHeard(x, z) {
+    if (!BASE.claimed || BASE.raidActive) return;
+    if (COOP && COOP.mode === "guest") return;
+    if (G.danger < 2) return;
+    if (Math.hypot(x - BASE.x, z - BASE.z) > BASE_RADIUS + 14) return;
+    if (BASE.lastRaidDay === G.day) return;
+    startBaseRaid(true, "a screamer called the street to your base");
+  }
+  /* zombie pound target: a ground piece between it and its prey */
+  function baseZombiePoundTarget(z, tx, tz, chasing) {
+    if (!BASE.claimed || !BASE_PIECES.length) return null;
+    if (!chasing && !z.raid) return null;
+    var distT = Math.hypot(tx - z.x, tz - z.z);
+    if (distT < 1.6) return null;
+    var targetInBase = baseInsideRadius(tx, tz);
+    if (!z.raid && !targetInBase) return null;
+    var best = null, bestD = 1.85;
+    BASE_PIECES.forEach(function (pc) {
+      if (pc.level !== 0) return;
+      if (["wall", "window", "door", "fence", "gate"].indexOf(pc.type) < 0)
+        return;
+      if ((pc.type === "door" || pc.type === "gate") && pc.openAmt > 0.55)
+        return;
+      var d = Math.hypot(pc.x - z.x, pc.z - z.z);
+      if (d >= bestD) return;
+      var dx = tx - z.x, dz = tz - z.z;
+      var px = pc.x - z.x, pz = pc.z - z.z;
+      var dot = (dx * px + dz * pz) /
+        Math.max(0.001, distT * Math.max(0.001, d));
+      if (dot < 0.25 && !z.raid) return;
+      bestD = d; best = pc;
+    });
+    return best;
+  }
+
+  /* ---------- serialize / restore / co-op snapshot ---------- */
+  function serializeBase() {
+    if (!BASE.claimed) return null;
+    return {
+      x: Math.round(BASE.x * 10) / 10, z: Math.round(BASE.z * 10) / 10,
+      building: BASE.building, owner: BASE.owner,
+      access: BASE.access.slice(),
+      lastRaidDay: BASE.lastRaidDay,
+      pieces: BASE_PIECES.map(function (pc) {
+        return [pc.type, pc.gx, pc.gz, pc.rot, pc.level, pc.tier,
+          Math.round(pc.hp), pc.open ? 1 : 0, pc.locked ? 1 : 0,
+          pc.access.slice(), pc.uid];
+      })
+    };
+  }
+  function serializeBaseForSave() {
+    /* a guest's own base stays theirs: the shared host base never
+       overwrites their save */
+    if (COOP && COOP.mode === "guest" && BASE.ownStash !== undefined &&
+        BASE.ownStash !== null) return BASE.ownStash;
+    if (COOP && COOP.mode === "guest" && BASE.stashTaken) return null;
+    return serializeBase();
+  }
+  function restoreBase(data, keepStash) {
+    clearBase(keepStash);
+    if (!data || typeof data !== "object") { BASE.rev++; return false; }
+    var x = Number(data.x), z = Number(data.z);
+    if (!isFinite(x) || !isFinite(z) ||
+        x < BOUNDS.minX || x > BOUNDS.maxX ||
+        z < BOUNDS.minZ || z > BOUNDS.maxZ) return false;
+    BASE.claimed = true;
+    BASE.x = x; BASE.z = z;
+    BASE.building = typeof data.building === "string" ? data.building : null;
+    BASE.owner = typeof data.owner === "string" ? data.owner : "local";
+    BASE.access = Array.isArray(data.access)
+      ? data.access.filter(function (a) { return typeof a === "string"; })
+      : [BASE.owner];
+    BASE.lastRaidDay = Math.floor(Number(data.lastRaidDay)) || 0;
+    buildClaimFlag();
+    var list = Array.isArray(data.pieces) ? data.pieces.slice(0, BASE_MAX_PIECES) : [];
+    list.forEach(function (ps) {
+      if (!Array.isArray(ps) || !BASE_PIECE_DEFS[ps[0]] || ps[0] === "claim")
+        return;
+      var gx = Math.floor(Number(ps[1])), gz = Math.floor(Number(ps[2]));
+      if (!isFinite(gx) || !isFinite(gz)) return;
+      if (Math.hypot(baseCellCenter(gx) - x, baseCellCenter(gz) - z) >
+          BASE_RADIUS + 2) return;
+      var rot = Math.floor(Number(ps[3])) || 0;
+      var level = Math.max(0, Math.min(1, Math.floor(Number(ps[4])) || 0));
+      var tier = Math.max(0, Math.min(2, Math.floor(Number(ps[5])) || 0));
+      if (basePieceAt(gx, gz, level, baseSlotFor(ps[0], rot))) return;
+      var pc = spawnBasePiece(ps[0], gx, gz, rot, level, tier,
+        Number(ps[6]), typeof ps[10] === "string" ? ps[10] : null);
+      pc.open = ps[7] ? 1 : 0;
+      pc.openAmt = pc.open;
+      pc.locked = !!ps[8];
+      pc.access = Array.isArray(ps[9])
+        ? ps[9].filter(function (a) { return typeof a === "string"; }) : [];
+      if (pc.pivot) pc.pivot.rotation.y = pc.openAmt * 1.85;
+      baseDoorColliderSync(pc);
+      var n = parseInt(String(pc.uid).replace(/\D/g, ""), 10);
+      if (isFinite(n) && n >= baseUidSeq) baseUidSeq = n + 1;
+    });
+    BASE.rev++;
+    return true;
+  }
+  function coopApplyBase(data, raid) {
+    if (!BASE.stashTaken) {
+      BASE.ownStash = serializeBase();
+      BASE.stashTaken = true;
+    }
+    if (!data || typeof data !== "object") {
+      if (BASE.claimed || BASE_PIECES.length) clearBase(true);
+    } else {
+      var x = coopClamp(data.x, BOUNDS.minX, BOUNDS.maxX, BASE.x);
+      var z = coopClamp(data.z, BOUNDS.minZ, BOUNDS.maxZ, BASE.z);
+      var flagMoved = !BASE.claimed ||
+        Math.hypot(x - BASE.x, z - BASE.z) > 0.2;
+      BASE.claimed = true;
+      BASE.x = x; BASE.z = z;
+      BASE.building = typeof data.building === "string" ? data.building : null;
+      BASE.owner = typeof data.owner === "string" ? data.owner : "local";
+      BASE.access = Array.isArray(data.access)
+        ? data.access.filter(function (a) { return typeof a === "string"; })
+        : BASE.access;
+      BASE.lastRaidDay = Math.floor(Number(data.lastRaidDay)) || 0;
+      if (flagMoved) buildClaimFlag();
+      var seen = {};
+      var list = Array.isArray(data.pieces)
+        ? data.pieces.slice(0, BASE_MAX_PIECES) : [];
+      list.forEach(function (ps) {
+        if (!Array.isArray(ps) || !BASE_PIECE_DEFS[ps[0]] ||
+            ps[0] === "claim") return;
+        var uid = typeof ps[10] === "string" ? ps[10] : null;
+        var gx = Math.floor(Number(ps[1])), gz = Math.floor(Number(ps[2]));
+        if (!isFinite(gx) || !isFinite(gz)) return;
+        var rot = Math.floor(Number(ps[3])) || 0;
+        var level = Math.max(0, Math.min(1, Math.floor(Number(ps[4])) || 0));
+        var tier = Math.max(0, Math.min(2, Math.floor(Number(ps[5])) || 0));
+        var pc = uid ? basePieceByUid(uid) : null;
+        if (pc && (pc.type !== ps[0] || pc.gx !== gx || pc.gz !== gz ||
+            pc.level !== level)) { removeBasePiece(pc); pc = null; }
+        if (!pc) {
+          if (basePieceAt(gx, gz, level, baseSlotFor(ps[0], rot))) return;
+          pc = spawnBasePiece(ps[0], gx, gz, rot, level, tier,
+            Number(ps[6]), uid);
+        } else if (pc.tier !== tier) {
+          pc.hp = Math.max(1, Number(ps[6]) || pc.hp);
+          pc.tier = tier - 1;
+          pc = applyBaseUpgrade(pc);
+        }
+        seen[pc.uid] = true;
+        pc.maxHp = Math.max(pc.maxHp, Math.round(Number(ps[6])) || 0);
+        pc.hp = Math.max(1, Math.min(pc.maxHp, Number(ps[6]) || pc.hp));
+        pc.open = ps[7] ? 1 : 0;
+        pc.locked = !!ps[8];
+        pc.access = Array.isArray(ps[9])
+          ? ps[9].filter(function (a) { return typeof a === "string"; })
+          : pc.access;
+        baseSyncPieceBar(pc);
+      });
+      BASE_PIECES.slice().forEach(function (pc) {
+        if (!seen[pc.uid] &&
+            (typeof elapsed === "undefined" ||
+             elapsed - (pc.bornAt || 0) > 3))
+          removeBasePiece(pc);
+      });
+      BASE.rev++;
+    }
+    if (raid && typeof raid === "object") {
+      BASE.raidActive = !!raid.active;
+      BASE.raidLeft = Math.floor(Number(raid.left)) || 0;
+      BASE.raidTotal = Math.floor(Number(raid.total)) || 0;
+    }
+    if (BUILD_MODE.on) BUILD_MODE.sig = "";
+  }
+  function baseRestoreOwnAfterCoop() {
+    if (!BASE.stashTaken) return;
+    var stash = BASE.ownStash;
+    BASE.stashTaken = false;
+    BASE.ownStash = null;
+    restoreBase(stash, false);
+    if (BUILD_MODE.on) { BUILD_MODE.sig = ""; updateBuildGhost(true); }
+  }
+  /* host side of guest base actions */
+  function hostBaseAction(id, g, msg) {
+    function ack(ok, extra) {
+      var out = { t: "baseAck", act: msg.act, uid: msg.uid, ok: !!ok };
+      if (extra) Object.keys(extra).forEach(function (k) { out[k] = extra[k]; });
+      coopSendTo(id, out);
+    }
+    if (msg.act === "claim") {
+      var cx = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
+      var cz = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
+      if (BASE.claimed || coopGuestDist(g, cx, cz) > 14 ||
+          onRoad(cx, cz)) { ack(false); return; }
+      claimBaseAt(cx, cz, id);
+      toast(g.name + " claimed a home base for the party");
+      coopBroadcast({ t: "toast", msg: g.name + " claimed a home base" });
+      saveGame(); ack(true); return;
+    }
+    if (msg.act === "build") {
+      var type = msg.type;
+      var gx = Math.floor(coopClamp(msg.gx, -40, 40, 0));
+      var gz = Math.floor(coopClamp(msg.gz, -90, 40, 0));
+      var rot = Math.floor(coopClamp(msg.rot, 0, 3, 0));
+      var level = Math.floor(coopClamp(msg.level, 0, 1, 0));
+      if (!BASE_PIECE_DEFS[type] || type === "claim" || !BASE.claimed ||
+          coopGuestDist(g, baseCellCenter(gx), baseCellCenter(gz)) > 16 ||
+          BASE_PIECES.length >= BASE_MAX_PIECES ||
+          !baseInsideRadius(baseCellCenter(gx), baseCellCenter(gz)) ||
+          onRoad(baseCellCenter(gx), baseCellCenter(gz)) ||
+          basePieceAt(gx, gz, level, baseSlotFor(type, rot))) {
+        ack(false); return;
+      }
+      if (type === "bed" || type === "doghouse" || type === "homepost")
+        BASE_PIECES.slice().forEach(function (pc) {
+          if (pc.type === type) removeBasePiece(pc);
+        });
+      var pc = spawnBasePiece(type, gx, gz, rot, level, 0, null,
+        typeof msg.uid === "string" ? msg.uid : null);
+      pc.access = [id];
+      toast(g.name + " built a " + basePieceDef(type).name.toLowerCase());
+      baseTouch(); saveGame(); ack(true); return;
+    }
+    var piece = basePieceByUid(msg.uid);
+    if (msg.act === "sleep") {
+      if (!BASE.bed || coopGuestDist(g, BASE.bed.x, BASE.bed.z) > 6 ||
+          BASE.raidActive) { ack(false); return; }
+      applySleepEffects();
+      G.phaseT = 0.99;
+      BASE.raidActive = false; BASE.raidLeft = 0;
+      zombies.forEach(function (z) { z.raid = false; z.attractT = 0; });
+      coopBroadcast({ t: "slept" });
+      toast(g.name + " called it a night — the party sleeps until dawn");
+      saveGame(); ack(true); return;
+    }
+    if (msg.act === "abandon") {
+      clearBase(false);
+      toast(g.name + " abandoned the shared base");
+      coopBroadcast({ t: "toast", msg: "The shared base was abandoned" });
+      saveGame(); ack(true); return;
+    }
+    if (msg.act === "grantAll") {
+      BASE_PIECES.forEach(function (pc2) {
+        if ((pc2.type === "door" || pc2.type === "gate") &&
+            pc2.access.indexOf("party") < 0) pc2.access.push("party");
+      });
+      if (BASE.access.indexOf(id) < 0) BASE.access.push(id);
+      if (BASE.access.indexOf("local") < 0) BASE.access.push("local");
+      BASE.rev++; saveGame(); ack(true); return;
+    }
+    if (!piece) { ack(false); return; }
+    if (coopGuestDist(g, piece.x, piece.z) > 16) { ack(false); return; }
+    if (msg.act === "door") {
+      if (piece.locked && piece.access.indexOf(id) < 0 &&
+          piece.access.indexOf("party") < 0) { ack(false); return; }
+      piece.open = msg.open ? 1 : 0;
+      BASE.rev++; ack(true); return;
+    }
+    if (msg.act === "upgrade") {
+      if (piece.tier >= 2) { ack(false); return; }
+      applyBaseUpgrade(piece);
+      toast(g.name + " upgraded a " + basePieceDef(piece.type).name.toLowerCase());
+      baseTouch(); saveGame(); ack(true); return;
+    }
+    if (msg.act === "repair") {
+      piece.hp = Math.min(piece.maxHp,
+        piece.hp + coopClamp(msg.amt, 1, 400, 40));
+      baseSyncPieceBar(piece);
+      baseTouch(); saveGame(); ack(true); return;
+    }
+    if (msg.act === "dismantle") {
+      var refund = baseCosts(piece.type).map(function (c) {
+        return { id: c.id, qty: Math.floor(c.qty / 2) };
+      }).filter(function (c) { return c.qty > 0; });
+      if (piece.tier >= 1) refund.push({ id: "metal", qty: 2 });
+      if (piece.tier >= 2) refund.push({ id: "metal", qty: 3 });
+      removeBasePiece(piece);
+      toast(g.name + " dismantled a base piece");
+      baseTouch(); saveGame();
+      ack(true, { refund: refund }); return;
+    }
+    if (msg.act === "lock") {
+      piece.locked = !!msg.locked;
+      if (piece.locked && piece.access.indexOf(id) < 0)
+        piece.access.push(id);
+      BASE.rev++; saveGame(); ack(true); return;
+    }
+    if (msg.act === "grant") {
+      if (piece.access.indexOf("party") < 0) piece.access.push("party");
+      if (BASE.access.indexOf(id) < 0) BASE.access.push(id);
+      if (BASE.access.indexOf("local") < 0) BASE.access.push("local");
+      BASE.rev++; saveGame(); ack(true); return;
+    }
+    ack(false);
+  }
+  function guestBaseAck(msg) {
+    if (msg.act === "dismantle") {
+      if (msg.ok && Array.isArray(msg.refund)) {
+        var notes = [];
+        msg.refund.forEach(function (r) {
+          if (!ITEMS[r.id]) return;
+          var gain = addItemOrDrop(r.id,
+            Math.floor(coopClamp(r.qty, 0, 20, 0)));
+          notes.push("+" + r.qty + " " + itemDef(r.id).name.toLowerCase() +
+            (gain.note ? " (dropped)" : ""));
+        });
+        toast("Dismantled — salvaged " + notes.join(" · "));
+        updateHUD();
+      } else if (!msg.ok) toast("Couldn't dismantle that piece");
+      return;
+    }
+    if (!msg.ok && (msg.act === "build" || msg.act === "claim" ||
+        msg.act === "upgrade")) {
+      /* host refused: the snapshot will remove the optimistic piece;
+         refund the materials paid locally */
+      toast("The host couldn't place that — materials refunded");
+      var lp = BUILD_MODE.lastPaid;
+      if (lp && lp.act === msg.act) {
+        lp.costs.forEach(function (c) { addItemOrDrop(c.id, c.qty); });
+        BUILD_MODE.lastPaid = null;
+      }
+      updateHUD();
+    }
+    if (msg.act === "sleep" && !msg.ok)
+      toast("Can't sleep right now — raid, zombies, or too far from the bed");
+  }
+
+  /* ---------- per-frame ---------- */
+  var baseFadeT = 0;
+  function updatePhase15(dt) {
+    /* storey tracking for the local player */
+    var cellY = baseGroundYAt(P.x, P.z, false);
+    var onStairs = BASE_PIECES.some(function (pc) {
+      return pc.type === "stairs" && pc.gx === baseSnap(P.x) &&
+        pc.gz === baseSnap(P.z) &&
+        Math.abs(P.x - pc.x) <= 1 && Math.abs(P.z - pc.z) <= 1;
+    });
+    if (onStairs) {
+      P.baseY = cellY == null ? 0 : cellY;
+      if (P.baseY > BASE_LEVEL_H - 0.35) P.yLevel = 1;
+      else if (P.baseY < 0.4) P.yLevel = 0;
+    } else if (P.yLevel === 1) {
+      if (cellY != null && cellY >= BASE_LEVEL_H - 0.01) P.baseY = cellY;
+      else { P.yLevel = 0; P.baseY = playerGroundY(); }
+    } else {
+      P.baseY = playerGroundY();
+    }
+    if (drivingCar) { P.yLevel = 0; P.baseY = 0; }
+    if (BUILD_MODE.on) {
+      if (G.dead || drivingCar) exitBuildMode();
+      else updateBuildGhost(false);
+    }
+    /* flag wave */
+    if (BASE.flagCloth && BASE.flagGroup) {
+      BASE.flagCloth.rotation.y =
+        Math.sin((typeof elapsed !== "undefined" ? elapsed : 0) * 3.2) * 0.22;
+    }
+    /* doors swing, pieces shake, bars + culling + dollhouse fade */
+    baseFadeT -= dt;
+    var doFade = baseFadeT <= 0;
+    if (doFade) baseFadeT = 0.12;
+    var playerInBase = BASE.claimed && baseInsideRadius(P.x, P.z);
+    BASE_PIECES.forEach(function (pc) {
+      if ((pc.type === "door" || pc.type === "gate") &&
+          pc.openAmt !== pc.open) {
+        pc.openAmt += Math.max(-dt * 2.8,
+          Math.min(dt * 2.8, pc.open - pc.openAmt));
+        if (pc.pivot) pc.pivot.rotation.y = pc.openAmt * 1.85;
+        baseDoorColliderSync(pc);
+      }
+      if (pc.shake > 0) {
+        pc.shake = Math.max(0, pc.shake - dt * 3.2);
+        if (pc.group) pc.group.position.x = pc.x +
+          Math.sin((typeof elapsed !== "undefined" ? elapsed : 0) * 52) *
+          0.02 * pc.shake;
+        if (pc.shake === 0 && pc.group) pc.group.position.x = pc.x;
+      }
+      if (doFade && pc.group) {
+        var d = Math.hypot(pc.x - P.x, pc.z - P.z);
+        pc.group.visible = d < 62;
+        if (pc.bar) pc.bar.visible = pc.hp < pc.maxHp && d < 20;
+        /* dollhouse: roofs + upper floors ghost while you're under
+           them; south walls ghost while you're inside the base so
+           the camera (south-above) never hides you */
+        var fade = 1;
+        if (playerInBase && (P.yLevel || 0) === 0) {
+          if (pc.type === "roof" && pc.level === 0) fade = 0.14;
+          else if (pc.type === "floor" && pc.level === 1) fade = 0.3;
+          else if (pc.level === 0 && pc.z > P.z + 0.6 && d < 9 &&
+              ["wall", "window", "door"].indexOf(pc.type) >= 0) fade = 0.22;
+        }
+        if (pc.fadeNow !== fade) {
+          pc.fadeNow = fade;
+          pc.fadeMats.forEach(function (mt) {
+            mt.transparent = fade < 1;
+            mt.opacity = fade;
+            mt.depthWrite = fade > 0.6;
+            mt.needsUpdate = true;
+          });
+          pc.group.traverse(function (o) {
+            if (o.isMesh) o.castShadow = fade > 0.6;
+          });
+        }
+      }
+    });
+    /* raid lifecycle (host/solo decides; guests read the snapshot) */
+    if (!(COOP && COOP.mode === "guest")) {
+      if (BASE.claimed && G.label !== BASE.labelSeen) {
+        var prev = BASE.labelSeen;
+        BASE.labelSeen = G.label;
+        if (G.label === "Dusk" && BASE_PIECES.length &&
+            BASE.lastRaidDay !== G.day && BASE.raidWarnedDay !== G.day) {
+          BASE.raidWarnedDay = G.day;
+          toast("Dusk at home — a raid of about " + baseRaidSize() +
+            " will come tonight. Barricade, repair, load up.");
+        }
+        if (G.label === "Night" && prev !== "Night" && prev !== "" &&
+            BASE_PIECES.length && BASE.lastRaidDay !== G.day)
+          startBaseRaid(false);
+        if (G.label === "Dawn" && BASE.raidActive) {
+          BASE.raidActive = false; BASE.raidLeft = 0;
+          zombies.forEach(function (z) { z.raid = false; });
+          BASE.rev++;
+        }
+      }
+      if (BASE.raidActive) {
+        var left = zombies.filter(function (z) {
+          return z.alive && z.raid;
+        }).length;
+        if (left !== BASE.raidLeft) { BASE.raidLeft = left; BASE.rev++; }
+        if (left <= 0) {
+          BASE.raidActive = false;
+          addXP("builder", 30);
+          toast("Raid survived! The base stands. +30 Builder XP — " +
+            "repair the damage before tonight.");
+          tone(660, 880, 0.16, "sine", 0.08);
+          tone(880, 1174, 0.2, "sine", 0.08, 0.14);
+          if (COOP && COOP.mode === "host")
+            coopBroadcast({ t: "toast",
+              msg: "Raid survived! The base stands." });
+          BASE.rev++;
+          saveGame();
+        }
+      }
+    }
+  }
+  /* restore a saved base (old saves simply have none) */
+  if (savedBase) restoreBase(savedBase, false);
+
   /* ---------------- decluttered UI: dock + one menu panel ----------------
      Building a campfire/workbench lives in the gear (Settings)
      menu so no CRAFT pill sits on screen. BENCH and FIRE appear
@@ -16940,6 +18871,7 @@
   var rackBtnEl = document.getElementById("rackBtn");
   var boxBtnEl = document.getElementById("boxBtn");
   var vehicleBtnEl = document.getElementById("vehicleBtn");
+  var baseBtnEl = document.getElementById("baseBtn");
   var menuEl = document.getElementById("actionMenu");
   var menuTitleEl = document.getElementById("menuTitle");
   var menuBodyEl = document.getElementById("menuBody");
@@ -16992,6 +18924,9 @@
     };
   }
   function menuDef() {
+    if (menuState.kind === "base" || menuState.kind === "piece" ||
+        menuState.kind === "bed")
+      return baseMenuDef(menuState.kind, menuState.ref);
     if (menuState.kind === "bench") {
       var benchItems = [
         { label: "Planks ×" + (hasPerk("handy") ? 3 : 2),
@@ -17365,6 +19300,8 @@
            }).join("/")].join(",")
         : "";
     return [menuState.kind, invSignature(), G.rawFood, nearSig,
+      (typeof BASE !== "undefined" && BASE) ? BASE.rev : 0,
+      (typeof BUILD_MODE !== "undefined" && BUILD_MODE.on) ? 1 : 0,
       workbench.present ? 1 : 0, fuelBucket,
       fire ? fire.x + "," + fire.z : "",
       refSig, menuState.confirm || ""].join("|");
@@ -17428,7 +19365,18 @@
     var onFoot = !G.dead && !drivingCar;
     benchBtnEl.hidden = !(onFoot && nearWorkbench());
     var fireNear = nearestCampfire(3.4, false);
-    fireBtnEl.hidden = !(onFoot && fireNear && !zoneOf(P.x, P.z));
+    fireBtnEl.hidden = !(onFoot && fireNear &&
+      (!zoneOf(P.x, P.z) ||
+       (typeof baseInsideRadius === "function" &&
+        baseInsideRadius(P.x, P.z))));
+    if (baseBtnEl) {
+      var buildNear = onFoot && typeof BASE !== "undefined" && BASE &&
+        ((BASE.claimed && baseInsideRadius(P.x, P.z)) ||
+         (typeof BUILD_MODE !== "undefined" && BUILD_MODE.on));
+      baseBtnEl.hidden = !buildNear;
+      if (buildNear) baseBtnEl.textContent =
+        BUILD_MODE.on ? "BUILDING" : "BUILD";
+    }
     var rackNearDock = onFoot ? nearestRack(3.4) : null;
     rackBtnEl.hidden = !rackNearDock;
     if (rackNearDock)
@@ -17480,6 +19428,22 @@
       closeMenu();
       return;
     }
+    if ((menuState.kind === "base" || menuState.kind === "bed") &&
+        !(typeof BASE !== "undefined" && BASE && BASE.claimed &&
+          Math.hypot((menuState.kind === "bed" && BASE.bed
+            ? BASE.bed.x : BASE.x) - P.x,
+            (menuState.kind === "bed" && BASE.bed
+            ? BASE.bed.z : BASE.z) - P.z) < 4.6)) {
+      closeMenu();
+      return;
+    }
+    if (menuState.kind === "piece" &&
+        (!menuState.ref ||
+         BASE_PIECES.indexOf(menuState.ref) < 0 ||
+         Math.hypot(menuState.ref.x - P.x, menuState.ref.z - P.z) > 4.6)) {
+      closeMenu();
+      return;
+    }
     if (menuState.confirm &&
         performance.now() - menuState.confirmAt > 3500) {
       menuState.confirm = null;
@@ -17496,6 +19460,10 @@
     if (rack) toggleMenu("rack", null, rack);
   });
   bindAction(document.getElementById("menuClose"), function () { closeMenu(); });
+  if (baseBtnEl) bindAction(baseBtnEl, function () {
+    if (BUILD_MODE.on) exitBuildMode();
+    else enterBuildMode();
+  });
 
   /* settings behind the gear icon under the minimap: Build
      (campfire/workbench), Quality, and New Game — New Game lives
@@ -17505,6 +19473,7 @@
   var buildFireBtnEl = document.getElementById("buildFireBtn");
   var buildBenchBtnEl = document.getElementById("buildBenchBtn");
   var buildRackBtnEl = document.getElementById("buildRackBtn");
+  var buildBaseBtnEl = document.getElementById("buildBaseBtn");
   var newGameBtnEl = document.getElementById("newGameBtn");
   var qualityBtnEl = document.getElementById("qualityBtn");
   var ambienceBtnEl = document.getElementById("ambienceBtn");
@@ -17548,6 +19517,20 @@
             : "3 logs + 6 planks · dry rabbit hides into leather · " +
               haveText() + " · racks " + DRYING_RACKS.length + "/" + RACK_MAX) +
         "</small>";
+    }
+    if (buildBaseBtnEl) {
+      buildBaseBtnEl.disabled = !onFoot;
+      buildBaseBtnEl.innerHTML = !onFoot
+        ? "Base building<small>on foot only</small>"
+        : (typeof BASE !== "undefined" && BASE && BASE.claimed)
+          ? "Base building — " + BASE_PIECES.length + " pieces<small>" +
+            (BASE.building ? BASE.building + " · " : "") +
+            "ghost preview · rotate · upgrade wood → reinforced → " +
+            "scrap-armor · bed, doghouse, home post</small>"
+          : "Base building — claim a home<small>claim flag 4 planks + " +
+            "2 cloth, inside a house or on open ground · then walls, " +
+            "doors, floors, stairs, roof, fence · Builder Lv" +
+            builderLevel() + "</small>";
     }
     if (ambienceBtnEl) ambienceBtnEl.innerHTML =
       "Ambience: " + ambienceName(G.ambVol) +
@@ -17596,6 +19579,9 @@
   }, { scroll: true });
   if (buildRackBtnEl) bindAction(buildRackBtnEl, function () {
     if (buildDryingRackHere()) closeSettings(); else renderSettings();
+  }, { scroll: true });
+  if (buildBaseBtnEl) bindAction(buildBaseBtnEl, function () {
+    enterBuildMode();
   }, { scroll: true });
   bindAction(ambienceBtnEl, function () {
     ensureAudio();
@@ -17664,6 +19650,7 @@
     sceneTap = null;
     if (moved > 12 || held > 450) return;
     if (G.dead || drivingCar) { closeMenu(); return; }
+    if (typeof BUILD_MODE !== "undefined" && BUILD_MODE.on) return;
     var rc = new THREE.Raycaster();
     rc.setFromCamera(new THREE.Vector2(
       (e.clientX / window.innerWidth) * 2 - 1,
@@ -17673,11 +19660,28 @@
     campfires.forEach(function (f) { targets.push(f.group); });
     DRYING_RACKS.forEach(function (r) { targets.push(r.group); });
     storageBoxes.forEach(function (b) { targets.push(b.group); });
+    if (typeof BASE !== "undefined" && BASE && BASE.claimed) {
+      if (BASE.flagGroup) targets.push(BASE.flagGroup);
+      BASE_PIECES.forEach(function (pc) {
+        if (pc.group && Math.hypot(pc.x - P.x, pc.z - P.z) < 16)
+          targets.push(pc.group);
+      });
+    }
     var hits = targets.length ? rc.intersectObjects(targets, true) : [];
     if (hits.length) {
       var node = hits[0].object, found = null;
       while (node && !found) {
         if (node === workbench.group) found = { kind: "bench" };
+        else if (typeof BASE !== "undefined" && BASE &&
+                 node === BASE.flagGroup) found = { kind: "baseFlag" };
+        else if (typeof BASE_PIECES !== "undefined") {
+          for (var pi = 0; pi < BASE_PIECES.length; pi++) {
+            if (node === BASE_PIECES[pi].group) {
+              found = { kind: "basePiece", piece: BASE_PIECES[pi] };
+              break;
+            }
+          }
+        }
         else if (node.userData && node.userData.storageBox)
           found = { kind: "box", box: node.userData.storageBox };
         else {
@@ -17723,6 +19727,30 @@
         else {
           closeMenu();
           toast("Campfire — walk up to it and tap FIRE to cook or dismantle");
+        }
+        return;
+      }
+      if (found && found.kind === "baseFlag") {
+        if (Math.hypot(BASE.x - P.x, BASE.z - P.z) < 4.2)
+          toggleMenu("base");
+        else {
+          closeMenu();
+          toast("Your claim flag — walk up to it for base options, " +
+            "or tap BUILD to add pieces");
+        }
+        return;
+      }
+      if (found && found.kind === "basePiece") {
+        var bp = found.piece;
+        if (Math.hypot(bp.x - P.x, bp.z - P.z) < 4.2) {
+          if (bp.type === "bed") toggleMenu("bed");
+          else if (menuState.kind === "piece" && menuState.ref === bp)
+            closeMenu();
+          else openMenu("piece", null, bp);
+        } else {
+          closeMenu();
+          toast(basePieceDef(bp.type).name + " — walk up to it to " +
+            "upgrade, repair, lock or dismantle");
         }
         return;
       }
@@ -17821,6 +19849,7 @@
     updatePhase6(dt);
     updatePhase13(dt);
     updatePhase14(dt);
+    if (typeof updatePhase15 === "function") updatePhase15(dt);
     updateAmbience(dt);
     updateCulling(dt);
     minimapTimer -= dt;
@@ -17984,7 +20013,10 @@
               Math.hypot(bb.x - tx2, bb.z - tz2) < 10) { poundTarget = bb; break; }
         }
       }
-      z.pounding = !!poundTarget || !!doorPound;
+      var basePound = (!poundTarget && !doorPound &&
+          typeof baseZombiePoundTarget === "function")
+        ? baseZombiePoundTarget(z, tx2, tz2, chasing || attracted) : null;
+      z.pounding = !!poundTarget || !!doorPound || !!basePound;
       if (doorPound && !poundTarget) {
         z.angle = angleLerp(z.angle, Math.atan2(doorPound.x - z.x, doorPound.z - z.z), Math.min(1, dt * 6));
         z.poundT -= dt;
@@ -18013,6 +20045,22 @@
             toast("They're pounding the " + poundTarget.name.toLowerCase() + " barricade!");
           }
         }
+      } else if (basePound) {
+        z.angle = angleLerp(z.angle, Math.atan2(basePound.x - z.x, basePound.z - z.z), Math.min(1, dt * 6));
+        z.poundT -= dt;
+        if (z.poundT <= 0) {
+          z.poundT = z.kind === "brute" ? 1.3 : z.kind === "runner" ? 0.8 : 1.05;
+          z.lunge = 1;
+          if (dist < 18) tone(z.kind === "brute" ? 52 : 76, 40, 0.18, "square", 0.1);
+          damageBasePiece(basePound, zdef.barricadeDmg, true);
+          if (basePound.hp > 0 && elapsed - BASE.poundToastAt > 9) {
+            BASE.poundToastAt = elapsed;
+            toast((z.kind === "brute" ? "A brute is smashing your " : "They're pounding your ") +
+              basePieceDef(basePound.type).name.toLowerCase() + " (" +
+              Math.max(0, Math.round(basePound.hp)) + "/" + basePound.maxHp +
+              " HP) — repair it after!");
+          }
+        }
       } else if (chasing && tgt.car &&
                  dist < (tgt.car.kind === "scooter" ? 1.85 : 2.9) &&
                  Math.abs(tgt.car.speed) < 3.6) {
@@ -18039,7 +20087,9 @@
               (tgt.car.kind === "tractor" ? "Roll over it!" : "Drive!"));
           }
         }
-      } else if (chasing && !tgt.car && dist < zdef.biteRange && !separatedByClosedDoor(z.x, z.z, tx2, tz2)) {
+      } else if (chasing && !tgt.car && dist < zdef.biteRange &&
+                 !(tgt.id === "local" && (P.yLevel || 0) === 1) &&
+                 !separatedByClosedDoor(z.x, z.z, tx2, tz2)) {
         z.angle = angleLerp(z.angle, Math.atan2(dx, dz), Math.min(1, dt * 6));
         if (z.biteCd <= 0) {
           z.biteCd = zdef.biteCd; z.lunge = 1;
@@ -18172,7 +20222,8 @@
     /* context cue (small, never blocks the view, nothing auto-opens;
        hidden while a menu is open so nothing stacks) */
     var near = ((typeof menuState !== "undefined" && menuState && menuState.kind) ||
-        dialogueOpen)
+        dialogueOpen ||
+        (typeof BUILD_MODE !== "undefined" && BUILD_MODE.on))
       ? null : nearestInteract();
     if (near) {
       if (cueEl.innerHTML !== near.cue) cueEl.innerHTML = near.cue;
@@ -18258,8 +20309,8 @@
     var sub = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dz)) / 0.1));
     for (var s = 0; s < sub; s++) {
       var sx = dx / sub, sz = dz / sub;
-      if (canStepTo(P.x, P.z, P.x + sx, P.z, 0.38)) P.x += sx;
-      if (canStepTo(P.x, P.z, P.x, P.z + sz, 0.38)) P.z += sz;
+      if (canStepTo(P.x, P.z, P.x + sx, P.z, 0.38, P.baseY || 0)) P.x += sx;
+      if (canStepTo(P.x, P.z, P.x, P.z + sz, 0.38, P.baseY || 0)) P.z += sz;
     }
     P.x = Math.max(BOUNDS.minX, Math.min(BOUNDS.maxX, P.x));
     P.z = Math.max(BOUNDS.minZ, Math.min(BOUNDS.maxZ, P.z));
@@ -18290,6 +20341,30 @@
     if (keyDirs[e.code] || e.code === "Space") e.preventDefault();
     ensureAudio();
     if (e.code === "Space" && drivingCar) brakeHeld = true;
+    if (!e.repeat && typeof BUILD_MODE !== "undefined" && BUILD_MODE.on) {
+      if (e.code === "Escape") { exitBuildMode(); return; }
+      if (e.code === "KeyE") { placeBuildPiece(); return; }
+      if (e.code === "KeyR") {
+        BUILD_MODE.rot = (BUILD_MODE.rot + 1) % 4;
+        BUILD_MODE.sig = ""; updateBuildGhost(true); return;
+      }
+      if (e.code === "Tab" || e.code === "BracketRight" ||
+          e.code === "BracketLeft") {
+        e.preventDefault();
+        var order = BASE_PIECE_ORDER.filter(function (pt) {
+          return BASE.claimed ? pt !== "claim" : pt === "claim";
+        });
+        var idx = order.indexOf(BUILD_MODE.piece);
+        idx = (idx + (e.code === "BracketLeft" ? -1 : 1) + order.length) %
+          order.length;
+        BUILD_MODE.piece = order[idx];
+        BUILD_MODE.sig = ""; updateBuildGhost(true); return;
+      }
+      if (e.code === "KeyL") {
+        BUILD_MODE.level = BUILD_MODE.level ? 0 : 1;
+        BUILD_MODE.sig = ""; updateBuildGhost(true); return;
+      }
+    }
     if (!e.repeat) {
       if (e.code === "Space" || e.code === "KeyJ") swingAxe();
       else if (e.code === "Escape") { closeMenu(); closeInvPanel(); closeSettings(); closeMaraDialogue(); }
@@ -18746,7 +20821,9 @@
       }
       var bob = Math.abs(Math.cos(P.phase)) * 0.07 * Math.min(1, P.speedNow / 4);
       var idle = P.speedNow < 0.1 ? Math.sin(elapsed * 1.7) * 0.012 : 0;
-      P.groundY = (P.groundY || 0) + (groundYAt(P.x, P.z) - (P.groundY || 0)) *
+      P.groundY = (P.groundY || 0) +
+        ((typeof playerGroundY === "function" ? playerGroundY()
+          : groundYAt(P.x, P.z)) - (P.groundY || 0)) *
         (1 - Math.exp(-10 * dt));
       player.position.set(P.x, bob + idle + P.groundY, P.z);
       player.rotation.y = P.angle;
@@ -18839,7 +20916,7 @@
         (reducedMotion ? 1 : 1 - Math.exp(-2.6 * dt));
       camPos.set(
         P.x + camOffset.x * fs * driveZoom,
-        camOffset.y * fs * driveZoom,
+        camOffset.y * fs * driveZoom + (P.groundY || 0) * 0.72,
         P.z + camOffset.z * fs * driveZoom
       );
       camera.position.copy(camPos);
@@ -18855,7 +20932,8 @@
         lookOff.x += (0 - lookOff.x) * camDamp;
         lookOff.z += (-2.3 - lookOff.z) * camDamp;
       }
-      lookTarget.set(P.x + lookOff.x, 1.0, P.z + lookOff.z);
+      lookTarget.set(P.x + lookOff.x, 1.0 + (P.groundY || 0) * 0.85,
+        P.z + lookOff.z);
       camera.lookAt(lookTarget);
 
       /* Sun/moon follows the Danger cycle; the shadow frustum stays
@@ -19158,6 +21236,7 @@
       speed: Math.round((drivingCar ? Math.abs(drivingCar.speed)
         : P.speedNow) * 100) / 100,
       health: Math.round(G.health), weapon: equippedWeapon,
+      gy: Math.round((P.groundY || 0) * 100) / 100,
       dead: !!G.dead, swing: COOP.swingSeq,
       bag: INV.bag, armor: INV.armor, accessory: INV.accessory,
       car: car ? cars.indexOf(car) : -1,
@@ -19181,7 +21260,8 @@
       food: G.food, rawFood: G.rawFood, cookedFood: G.cookedFood,
       bandages: G.bandages, kills: G.kills,
       meleeXP: G.meleeXP, woodXP: G.woodXP, shootXP: G.shootXP,
-      mechanicXP: G.mechanicXP, hunterXP: G.hunterXP || 0, perks: G.perks,
+      mechanicXP: G.mechanicXP, hunterXP: G.hunterXP || 0,
+      builderXP: G.builderXP || 0, perks: G.perks,
       hasPistol: G.hasPistol, mag: G.mag,
       hasShotgun: G.hasShotgun, shellMag: G.shellMag,
       hasBow: G.hasBow, weapon: equippedWeapon,
@@ -19208,6 +21288,7 @@
     G.shootXP = coopClamp(c.shootXP, 0, 999999, G.shootXP);
     G.mechanicXP = coopClamp(c.mechanicXP, 0, 999999, G.mechanicXP);
     G.hunterXP = coopClamp(c.hunterXP, 0, 999999, G.hunterXP || 0);
+    G.builderXP = coopClamp(c.builderXP, 0, 999999, G.builderXP || 0);
     if (c.perks && typeof c.perks === "object") G.perks = c.perks;
     G.hasPistol = !!c.hasPistol; G.mag = Math.floor(coopClamp(c.mag, 0, 6, 0));
     G.hasShotgun = !!c.hasShotgun;
@@ -19379,6 +21460,7 @@
     r.tAngle = coopClamp(st.angle, -7, 7, r.tAngle);
     r.speed = coopClamp(st.speed, 0, 40, 0);
     r.health = coopClamp(st.health, 0, 100, r.health);
+    r.gy = coopClamp(st.gy, 0, 4, 0);
     if (["axe", "pistol", "shotgun", "bow"].indexOf(st.weapon) >= 0)
       r.weapon = st.weapon;
     r.dead = !!st.dead;
@@ -19689,6 +21771,8 @@
     coopSendState(true);
   }
   function coopRespawnSpot() {
+    if (typeof BASE !== "undefined" && BASE && BASE.bed)
+      return { x: BASE.bed.x + 1.4, z: BASE.bed.z + 1.2 };
     /* guest respawns by the host; host by the nearest guest */
     var best = null, bestD = 1e9;
     coopRemoteList().forEach(function (r) {
@@ -19737,7 +21821,7 @@
         players.push(st);
       }
     });
-    return {
+    var snap = {
       t: "snap",
       players: players,
       zombies: zombies.map(function (z) {
@@ -19820,6 +21904,7 @@
           a: Math.round(n.angle * 1000) / 1000,
           hp: Math.round(n.hp), hunger: Math.round(n.hunger),
           state: n.state, followerOf: n.followerOf, wait: !!n.wait,
+          guardHome: !!n.guardHome,
           weapon: n.weapon, wantsFood: !!n.wantsFood,
           downedT: Math.round(Math.max(0, n.downedT)),
           ride: n.rideCar ? cars.indexOf(n.rideCar) : -1,
@@ -19838,6 +21923,17 @@
         };
       })
     };
+    /* Phase 15 shared base: full piece list only when it changed,
+       plus a slow heartbeat for late joiners / HP drift */
+    if (typeof BASE !== "undefined" && BASE &&
+        (BASE.rev !== BASE.snapRev || elapsed - (BASE.snapAt || -99) > 4)) {
+      BASE.snapRev = BASE.rev;
+      BASE.snapAt = elapsed;
+      snap.base = serializeBase();
+      snap.baseRaid = { active: !!BASE.raidActive,
+                        left: BASE.raidLeft, total: BASE.raidTotal };
+    }
+    return snap;
   }
 
   /* ---------- guest snapshot apply ---------- */
@@ -20029,6 +22125,8 @@
     if (Array.isArray(snap.racks)) coopApplyRacks(snap.racks);
     if (Array.isArray(snap.boxes)) coopApplyBoxes(snap.boxes);
     if (Array.isArray(snap.npcs)) coopApplyNPCs(snap.npcs);
+    if ("base" in snap && typeof coopApplyBase === "function")
+      coopApplyBase(snap.base, snap.baseRaid);
     /* campfires reconcile */
     if (Array.isArray(snap.fires)) {
       var matched = [];
@@ -20082,6 +22180,7 @@
       npc.followerOf = typeof ns.followerOf === "string"
         ? ns.followerOf : null;
       npc.wait = !!ns.wait;
+      npc.guardHome = !!ns.guardHome;
       if (["axe", "pistol", "shotgun", "bow"].indexOf(ns.weapon) >= 0)
         npc.weapon = ns.weapon;
       npc.wantsFood = !!ns.wantsFood;
@@ -20333,6 +22432,7 @@
       }
       return;
     }
+    if (msg.t === "base") { hostBaseAction(id, g, msg); return; }
     if (msg.t === "noise") {
       attractZombiesAt(coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, P.x),
         coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, P.z),
@@ -20579,6 +22679,14 @@
     if (msg.t === "snareAck") { guestSnareAck(msg); return; }
     if (msg.t === "rackAck") { guestRackAck(msg); return; }
     if (msg.t === "npcAck") { guestNPCAck(msg); return; }
+    if (msg.t === "baseAck") { guestBaseAck(msg); return; }
+    if (msg.t === "slept") {
+      if (typeof applySleepEffects === "function") applySleepEffects();
+      toast("The party sleeps at home and wakes at dawn — hunger " +
+        "spent, health back.");
+      updateHUD();
+      return;
+    }
     if (msg.t === "boxGone") {
       var gx = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
       var gz = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
@@ -20969,6 +23077,9 @@
     COOP.myId = "local";
     COOP.colorIdx = 0;
     LOCAL_PLAYER_ID = "local";
+    /* your own base was stashed while you visited the host's */
+    if (typeof baseRestoreOwnAfterCoop === "function")
+      baseRestoreOwnAfterCoop();
     coopSetStatus(statusHtml ||
       "Solo — host a room or join one with a 6-letter code. Up to 4 survivors.");
     if (!statusHtml) coopSetDiag(coopWebviewHint().trim());
@@ -21071,7 +23182,9 @@
         }
         var bob = Math.abs(Math.cos(r.phase)) * 0.07 *
           Math.min(1, r.speed / 4);
-        av.group.position.set(r.x, bob + groundYAt(r.x, r.z), r.z);
+        av.group.position.set(r.x,
+          bob + (typeof r.gy === "number" ? r.gy : groundYAt(r.x, r.z)),
+          r.z);
         av.group.rotation.y = r.angle;
         av.group.rotation.x = r.dead ? 1.35
           : Math.min(1, r.speed / 7) * 0.07;
@@ -21311,6 +23424,20 @@
     dailyVehicleRespawn: dailyVehicleRespawn,
     adjustVehiclesForNewGame: adjustVehiclesForNewGame,
     startNewGame: startNewGame, VEHICLE_CAP: VEHICLE_CAP,
+    BASE: (typeof BASE !== "undefined" ? BASE : null),
+    BASE_PIECES: BASE_PIECES, BUILD_MODE: BUILD_MODE,
+    enterBuildMode: enterBuildMode, exitBuildMode: exitBuildMode,
+    placeBuildPiece: placeBuildPiece, basePlacement: basePlacement,
+    baseCosts: baseCosts, baseMaxHp: baseMaxHp,
+    spawnBasePiece: spawnBasePiece, removeBasePiece: removeBasePiece,
+    damageBasePiece: damageBasePiece, repairBasePiece: repairBasePiece,
+    upgradeBasePiece: upgradeBasePiece,
+    dismantleBasePiece: dismantleBasePiece, toggleBaseDoor: toggleBaseDoor,
+    claimBaseAt: claimBaseAt, clearBase: clearBase,
+    serializeBase: serializeBase, restoreBase: restoreBase,
+    sleepAtBed: sleepAtBed, startBaseRaid: startBaseRaid,
+    baseRaidSize: baseRaidSize, builderLevel: builderLevel,
+    playerGroundY: playerGroundY, baseGroundYAt: baseGroundYAt,
     renderer: renderer, QUALITY_TIERS: QUALITY_TIERS,
     VEHICLE_FEEL: VEHICLE_FEEL, applyQuality: applyQuality,
     getPerfLevel: function () { return perfLevel; },
