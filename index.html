@@ -643,7 +643,7 @@
   </div>
   <div class="barRow"><span>HEALTH</span><div class="barTrack"><div class="barFill" id="healthFill"></div></div></div>
   <div class="barRow"><span>HUNGER</span><div class="barTrack"><div class="barFill" id="hungerFill"></div></div></div>
-  <div id="invLine">Food ×1 · Bandage ×0 · Kills 0</div>
+  <div id="invLine">Food 1/10 · Bandage ×0 · Kills 0</div>
   <div id="ammoLine"></div>
   <div id="carLine"></div>
   <div id="hudDetails">
@@ -1083,8 +1083,13 @@
   /* ---------------- colliders ---------------- */
   var boxColliders = [];    // {minX,maxX,minZ,maxZ}
   var circleColliders = []; // {x,z,r}
-  function collideBox(cx, cz, hw, hd) {
+  /* shotTop (optional): top height of a LOW fence/rail/gate.
+     Movement and zombies still collide with it, but bullets and
+     arrows pass over/through it — rails have gaps and shots fly
+     at chest height (~1.25-1.46). Walls/doors never set it. */
+  function collideBox(cx, cz, hw, hd, shotTop) {
     var entry = { minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd };
+    if (shotTop != null) entry.shotTop = shotTop;
     boxColliders.push(entry); return entry;
   }
   function collideCircle(x, z, r) {
@@ -1846,7 +1851,7 @@
       /* porch side rails */
       box(g, 0.07, 0.07, 1.9, mat(0xf3ead6, 0.85), x, 1.25, 5.45);
       box(g, 0.07, 0.07, 1.9, mat(0xf3ead6, 0.85), x, 0.85, 5.45);
-      collideBox(17 + x, -10.5 + 5.45, 0.1, 0.95);
+      collideBox(17 + x, -10.5 + 5.45, 0.1, 0.95, 1.29);
     });
     box(g, 1.7, 0.16, 0.5, mat(0xa98a66, 0.9), 0, 0.1, 6.75);
 
@@ -1867,8 +1872,8 @@
     pickets.castShadow = true; pickets.receiveShadow = true; g.add(pickets);
     box(g, 4.7, 0.09, 0.05, mat(0xe8dfca, 0.85), -3.28, 0.72, 10.06);
     box(g, 4.7, 0.09, 0.05, mat(0xe8dfca, 0.85), 3.28, 0.72, 10.06);
-    collideBox(17 - 3.28, -10.5 + 10.1, 2.35, 0.14);
-    collideBox(17 + 3.28, -10.5 + 10.1, 2.35, 0.14);
+    collideBox(17 - 3.28, -10.5 + 10.1, 2.35, 0.14, 1.0);
+    collideBox(17 + 3.28, -10.5 + 10.1, 2.35, 0.14, 1.0);
 
     /* mailbox + garden flowers */
     cyl(g, 0.05, 0.05, 1.0, mat(0x6b4a3a, 0.85), 1.35, 0.5, 9.7);
@@ -3350,7 +3355,7 @@
           fencePosts.push([x1 + (x2 - x1) * t, z1 + (z2 - z1) * t]);
         }
         collideBox((x1 + x2) / 2, (z1 + z2) / 2,
-          Math.abs(x2 - x1) / 2 + 0.12, Math.abs(z2 - z1) / 2 + 0.12);
+          Math.abs(x2 - x1) / 2 + 0.12, Math.abs(z2 - z1) / 2 + 0.12, 1.18);
       }
       function buildFence() {
         var m4 = new THREE.Matrix4(), q = new THREE.Quaternion(),
@@ -4271,10 +4276,13 @@
     var y = bodyY || 0;
     return y + 0.4 >= b.y0 && y <= (b.y1 == null ? b.y0 + 2.6 : b.y1) - 0.3;
   }
-  function staticBlocked(nx, nz, r, bodyY) {
+  function staticBlocked(nx, nz, r, bodyY, forShot) {
     if (nx < BOUNDS.minX || nx > BOUNDS.maxX || nz < BOUNDS.minZ || nz > BOUNDS.maxZ) return true;
     for (var i = 0; i < boxColliders.length; i++) {
       var b = boxColliders[i];
+      /* shots pass over/through low fences, rails and gates;
+         bodies (player, zombies, NPCs, cars) never do */
+      if (forShot && b.shotTop != null) continue;
       if (!colliderAtHeight(b, bodyY)) continue;
       var cx = Math.max(b.minX, Math.min(nx, b.maxX));
       var cz = Math.max(b.minZ, Math.min(nz, b.maxZ));
@@ -4788,6 +4796,22 @@
   var FOOD_CAP = 10, ARROW_CAP = 10;
   var PISTOL_NOISE = 38, SHOTGUN_NOISE = 62;   /* zombie draw radius */
   function foodTotal() { return G.food + G.rawFood + G.cookedFood; }
+  /* Edible = what EAT and NPC food requests can actually use
+     (snacks + cooked meals). Raw is an ingredient — cook it at a
+     campfire, or feed it to Biscuit — so it counts toward the
+     FOOD_CAP pack limit but must never inflate the Food x/10
+     count (that was the "Food 1/10 but EAT x0" bug). Single
+     source: every Food/EAT/"have x food" label uses edibleFood. */
+  function edibleFood() { return G.food + G.cookedFood; }
+  /* "Food 8/10" (edible, matches EAT exactly) plus, when raw is
+     carried, the pack total the cap actually limits. */
+  function foodPackLabel() {
+    return "Food " + edibleFood() + "/" + FOOD_CAP +
+      (G.rawFood > 0
+        ? " · Raw ×" + G.rawFood + " (pack " + foodTotal() + "/" +
+          FOOD_CAP + ")"
+        : "");
+  }
   var G = {
     health: 100, hunger: 82, food: 1, bandages: 0, kills: 0,
     rawFood: 0, cookedFood: 0,
@@ -5725,13 +5749,14 @@
         var room = FOOD_CAP - foodTotal();
         var take = Math.min(room, item.qty);
         if (take <= 0) {
-          toast("Food pack full (" + FOOD_CAP + "/" + FOOD_CAP + ") — eat something first");
+          toast("Food pack full (pack " + FOOD_CAP + "/" + FOOD_CAP +
+            ", raw counts too) — eat, feed or store something first");
           return false;
         }
         G[item.id] += take;
         item.qty -= take;
         if (item.qty <= 0) boxObj.items[index] = null;
-        toast(def.name + " ×" + take + " taken (food " + foodTotal() + "/" + FOOD_CAP + ")");
+        toast(def.name + " ×" + take + " taken (" + foodPackLabel() + ")");
       }
       tone(480, 640, 0.08, "sine", 0.05);
       updateHUD();
@@ -5904,8 +5929,9 @@
      Kevin's economy: tactical bag / quiver / padded armor are
      NEVER loot — workbench crafts from cloth + leather (+planks).
      Cloth itself is never loot either: it only comes from
-     dismantling duffle bags and snare traps at the workbench.
-     Trowels loot, dismantle to metal, or craft from metal. */
+     dismantling duffle bags, snare traps and gas cans at the
+     workbench. Trowels loot, dismantle to metal, or craft from
+     metal; a gas can dismantles into 1 metal + 1 cloth. */
   var GEAR_RECIPES = {
     tacticalBag: { costs: [{ id: "cloth", qty: 3 }, { id: "leather", qty: 5 }],
       note: "+5 bag slots (10 total) · or earn Mara's from her quest" },
@@ -5919,8 +5945,20 @@
   var DISMANTLE_YIELD = {
     duffleBag: { id: "cloth", qty: 1 },
     snareTrap: { id: "cloth", qty: 1 },
-    trowel: { id: "metal", qty: 1 }
+    trowel: { id: "metal", qty: 1 },
+    gasCan: { yields: [{ id: "metal", qty: 1 },
+                       { id: "cloth", qty: 1 }] }
   };
+  function dismantleYields(id) {
+    var y = DISMANTLE_YIELD[id];
+    if (!y) return [];
+    return y.yields ? y.yields : [{ id: y.id, qty: y.qty }];
+  }
+  function dismantleYieldLabel(id) {
+    return "+" + dismantleYields(id).map(function (y) {
+      return y.qty + " " + itemDef(y.id).name.toLowerCase();
+    }).join(" + ");
+  }
   function gearCostLabel(costs) {
     return costs.map(function (c) {
       return c.qty + " " + itemDef(c.id).name.toLowerCase();
@@ -5940,7 +5978,7 @@
     if (!canCraftCost(recipe.costs)) {
       toast(itemDef(id).name + " needs " + gearCostLabel(recipe.costs) +
         " — have " + gearHaveLabel(recipe.costs) +
-        ". Cloth: dismantle duffles/snares here. Leather: dry rabbit hides on a rack (gear menu builds one)");
+        ". Cloth: dismantle duffles/snares/gas cans here. Leather: dry rabbit hides on a rack (gear menu builds one)");
       tone(220, 180, 0.12, "square", 0.05);
       return false;
     }
@@ -5960,11 +5998,15 @@
     ensureAudio();
     if (G.dead || drivingCar) return false;
     if (!nearWorkbench()) { noBenchToast(); return false; }
-    var y = DISMANTLE_YIELD[id];
-    if (!y) return false;
+    var yields = dismantleYields(id);
+    if (!yields.length) return false;
     var index = -1;
     INV.slots.forEach(function (s, i) {
-      if (index < 0 && s && s.id === id) index = i;
+      if (!s || s.id !== id) return;
+      /* gas cans: dismantle the emptiest one, so a full can is
+         never scrapped by accident while an empty one sits by */
+      if (index < 0 || (id === "gasCan" &&
+          (s.fuel || 0) < (INV.slots[index].fuel || 0))) index = i;
     });
     if (index < 0) {
       toast("No " + itemDef(id).name.toLowerCase() +
@@ -5973,15 +6015,29 @@
           ? " — unequip it first" : ""));
       return false;
     }
+    var lostFuel = id === "gasCan"
+      ? Math.round(INV.slots[index].fuel || 0) : 0;
     INV.slots[index] = null;
-    var yieldDrop = addItemOrDrop(y.id, y.qty);
+    /* each yield goes through addItemOrDrop, so anything that
+       doesn't fit drops in the overflow gear box at your feet
+       (which a co-op guest syncs to the host) — never deleted */
+    var dropNotes = [];
+    yields.forEach(function (y) {
+      var yieldDrop = addItemOrDrop(y.id, y.qty);
+      if (yieldDrop.note) dropNotes.push(yieldDrop.note);
+    });
     workbench.shake = 1;
     spawnChips(workbench.x, 1.25, workbench.z, 6);
     tone(320, 180, 0.12, "square", 0.07);
     tone(620, 880, 0.1, "sine", 0.05, 0.1);
-    toast(itemDef(id).name + " dismantled — +" + y.qty + " " +
-      itemDef(y.id).name.toLowerCase() + " (have " + countItem(y.id) + ")" +
-      (yieldDrop.note ? " · Bag full — " + yieldDrop.note : ""));
+    toast(itemDef(id).name + " dismantled — " +
+      dismantleYieldLabel(id) + " (have " +
+      yields.map(function (y) {
+        return itemDef(y.id).name.toLowerCase() + " ×" + countItem(y.id);
+      }).join(", ") + ")" +
+      (lostFuel > 0 ? " · " + lostFuel + " fuel in it lost" : "") +
+      (dropNotes.length
+        ? " · Bag full — " + dropNotes.join(" · ") : ""));
     updateHUD(); saveGame();
     return true;
   }
@@ -6516,11 +6572,11 @@
     else if (item.id === "snareTrap") extra = "Accessory, " + (item.dur || 3) + " of 3 catches left. Tap Place snare (bag) to set it on grass, then leave the area — rabbits won't come while you hover. A catch gives 1–2 raw meat + 1–2 hide and Hunter XP; it can also spring empty (reset it). Breaks after 3 catches. Dismantle at a workbench for 1 cloth.";
     else if (item.id === "trowel") extra = "Accessory. Farming prep — Mara at the farm would approve. Crops come later. Dismantle at a workbench for 1 metal, or craft one for 5 metal.";
     else if (item.id === "paddedArmor") extra = "Armor slot: zombie bites deal 25% less damage and bleeding is half as likely. Crafted at a workbench (5 cloth + 8 leather) — never loot.";
-    else if (item.id === "cloth") extra = "Only from dismantling duffle bags and snare traps at a workbench — cloth is never loot. Crafts tactical bags, quivers and padded armor.";
+    else if (item.id === "cloth") extra = "Only from dismantling duffle bags, snare traps and gas cans at a workbench — cloth is never loot. Crafts tactical bags, quivers and padded armor.";
     else if (item.id === "hide") extra = "From snared rabbits. Hang it on a drying rack (gear menu builds one: 3 logs + 6 planks) to turn it into leather over time — Hunter XP, faster at higher Hunter level.";
     else if (item.id === "leather") extra = "Hide dried on a rack. Crafts tactical bags (5) and padded armor (8) at a workbench, with cloth.";
-    else if (item.id === "gasCan") extra = "Holds " + GAS_CAN_CAP + " fuel (a tank is 100). By any vehicle, the steering-wheel menu siphons fuel into it or pours it into the tank — locked or not. Fill it free at the Maple Gas pumps. Currently " + Math.round(item.fuel || 0) + "/" + GAS_CAN_CAP + ".";
-    else if (item.id === "metal") extra = "From dismantled vehicles. 3 metal crafts a lockpick; metal also repairs vehicle condition (steering-wheel menu).";
+    else if (item.id === "gasCan") extra = "Holds " + GAS_CAN_CAP + " fuel (a tank is 100). By any vehicle, the steering-wheel menu siphons fuel into it or pours it into the tank — locked or not. Fill it free at the Maple Gas pumps. Currently " + Math.round(item.fuel || 0) + "/" + GAS_CAN_CAP + ". Dismantle it at a workbench for 1 metal + 1 cloth (any fuel left in it is lost; the emptiest can goes first).";
+    else if (item.id === "metal") extra = "From dismantled vehicles, trowels and gas cans. 3 metal crafts a lockpick; metal also repairs vehicle condition (steering-wheel menu).";
     else if (item.id === "springs") extra = "From Mechanic Lv5 dismantling. A spring unlocks a major vehicle repair when condition is under 35%.";
     else if (item.id === "arrows") extra = hasQuiver()
       ? "In the quiver — no bag slot used."
@@ -6563,7 +6619,7 @@
         ? "Fuel " + Math.round(invUI.car.fuel) + "% · " +
           vehicleLockStatus(invUI.car).label + " · "
         : "") +
-      "Food " + foodTotal() + "/" + FOOD_CAP +
+      foodPackLabel() +
       " · Bandages ×" + G.bandages +
       (twoHand ? " · " + itemDef(twoHand).name + " carried" : "") +
       (hasQuiver() ? " · Quiver " + INV.quiverArrows + "/" + QUIVER_CAP : "");
@@ -6781,13 +6837,10 @@
             else renderInvPanel(true);
           }, "", !!drivingCar));
         if (DISMANTLE_YIELD[item.id]) {
-          var dy = DISMANTLE_YIELD[item.id];
           var atBench = typeof nearWorkbench === "function" && nearWorkbench();
           invActionsEl.appendChild(actionButton(
-            atBench
-              ? "Dismantle → +" + dy.qty + " " + itemDef(dy.id).name.toLowerCase()
-              : "Dismantle at a workbench → +" + dy.qty + " " +
-                itemDef(dy.id).name.toLowerCase(),
+            (atBench ? "Dismantle → " : "Dismantle at a workbench → ") +
+              dismantleYieldLabel(item.id),
             function () {
               if (dismantleGearAtBench(item.id)) invUI.sel = null;
               renderInvPanel(true);
@@ -7688,9 +7741,8 @@
       (typeof WEATHER !== "undefined" && WEATHER.label ? " · " + WEATHER.label : "") +
       (specialText ? " · ⚠" + specialText.slice(2) : ""));
     setText(invLine, (G.bleeding ? "BLEEDING — bandage! · " : "") +
-      "Food " + foodTotal() + "/" + FOOD_CAP +
+      foodPackLabel() +
       " · Bandage ×" + G.bandages + " · Kills " + G.kills +
-      (G.rawFood > 0 ? " · Raw ×" + G.rawFood : "") +
       (G.cookedFood > 0 ? " · Cooked ×" + G.cookedFood : ""));
     var ammoParts = [];
     if (G.hasPistol || G.ammo > 0)
@@ -7774,7 +7826,7 @@
               ? " · E to " + (nearCar.kind === "scooter" ? "ride" : "drive")
               : " · steering-wheel menu to lockpick"));
       } else setDisplay(carLine, "none");
-      setText(eatBtn, "EAT ×" + (G.food + G.cookedFood));
+      setText(eatBtn, "EAT ×" + edibleFood());
       setText(healBtn, G.bleeding ? "BANDAGE ×" + G.bandages
         : "HEAL ×" + G.bandages);
       setText(axeBtn, equippedWeapon === "pistol" ? "SHOOT"
@@ -7785,7 +7837,7 @@
         : equippedWeapon === "shotgun" ? "Fire shotgun"
         : equippedWeapon === "bow" ? "Hold to draw bow, release to loose"
         : "Swing axe");
-      eatBtn.disabled = (G.food + G.cookedFood) <= 0 || G.dead;
+      eatBtn.disabled = edibleFood() <= 0 || G.dead;
       healBtn.disabled = G.bandages <= 0 || G.dead ||
         (G.health >= 100 && !G.bleeding);
       axeBtn.disabled = G.dead;
@@ -9865,7 +9917,7 @@
   function eatFood() {
     ensureAudio();
     if (G.dead) return;
-    if (G.food <= 0 && G.cookedFood <= 0) {
+    if (edibleFood() <= 0) {
       toast(G.rawFood > 0
         ? "Only raw food ×" + G.rawFood + " — cook it at a campfire (gear menu builds one)"
         : "No food — search the diner dumpster or store crates");
@@ -12453,7 +12505,7 @@
             break;
           }
         }
-        if (!hit && a.y > 0.3 && staticBlocked(a.x, a.z, 0.04)) {
+        if (!hit && a.y > 0.3 && staticBlocked(a.x, a.z, 0.04, null, true)) {
           spawnChips(a.x, a.y, a.z, 4);
           tone(300, 180, 0.07, "square", 0.04);
           hit = true;
@@ -12533,7 +12585,11 @@
     t.mesh.visible = true;
     t.life = 0.1;
   }
-  /* first thing a shot meets: wall, prop, car, closed door */
+  /* first thing a shot meets: wall, prop, car, closed door.
+     Low fences/rails/gates (shotTop colliders) never block —
+     aim assist already targets through them, and NPC ranged
+     fire never checked fence colliders either. Co-op guests run
+     this same code locally and send the hit to the host. */
   function shotBlockDist(x1, z1, x2, z2) {
     var dx = x2 - x1, dz = z2 - z1;
     var dist = Math.hypot(dx, dz);
@@ -12542,7 +12598,7 @@
       var d = dist * i / steps;
       if (d < 0.85) continue;
       var px = x1 + dx * i / steps, pz = z1 + dz * i / steps;
-      if (staticBlocked(px, pz, 0.04)) return d;
+      if (staticBlocked(px, pz, 0.04, null, true)) return d;
       for (var k = 0; k < cars.length; k++) {
         if (carBlocksPoint(cars[k], px, pz, 0.04)) return d;
       }
@@ -14063,7 +14119,7 @@
   var maraAmbientLines = [
     "Eggs are still coming, if the hens stay calm. Zombies don't bother hens much. Small mercies.",
     "Biscuit's a good judge of character. He liked you right away, so I do too.",
-    "Nobody loots a padded jacket anymore, friend. Cloth comes from cutting up duffles and snares at a workbench; leather's rabbit hide, dried on a rack.",
+    "Nobody loots a padded jacket anymore, friend. Cloth comes from cutting up duffles, snares and gas cans at a workbench; leather's rabbit hide, dried on a rack.",
     "Set a snare by the field edge, then walk away — rabbits won't come while you hover. Three catches and the wire gives out.",
     "North Harlow's quieter than Maple Street. Quieter isn't safer, mind.",
     "That barn's stood since before I was born. It'll outlast all of this."
@@ -15432,7 +15488,7 @@
     var pid = npcPlatePid();
     var lv = npcFriendLevel(npc, pid);
     var guest = COOP && COOP.mode === "guest";
-    var foodHave = G.food + G.cookedFood;
+    var foodHave = edibleFood();
     if (npc.wantsFood || (npc.followerOf === pid && npc.hunger < 55)) {
       choices.push({
         label: "Give food (have ×" + foodHave + ")" +
@@ -15968,9 +16024,9 @@
        "conserves ammo against a single zombie, and defaults to the axe. " +
        "They never loot while following you.");
     /* consumables + weapons */
-    if (G.food + G.cookedFood > 0)
+    if (edibleFood() > 0)
       invActionsEl.appendChild(actionButton(
-        "Give 1 food (have ×" + (G.food + G.cookedFood) + ")", function () {
+        "Give 1 food (have ×" + edibleFood() + ")", function () {
           if (G.cookedFood > 0) { G.cookedFood--; npc.cookedFood++; }
           else { G.food--; npc.food++; }
           toast("Food given to " + npc.name);
@@ -17166,10 +17222,12 @@
     roof:      { name: "Roof piece", short: "ROOF", xp: 10, hp: 160,
                  costs: [{ id: "planks", qty: 5 }] },
     fence:     { name: "Fence", short: "FENCE", xp: 6, hp: 120,
-                 costs: [{ id: "planks", qty: 3 }], edge: true, low: true },
+                 costs: [{ id: "planks", qty: 3 }], edge: true, low: true,
+                 note: "low — shoot over it, zombies can't cross" },
     gate:      { name: "Gate", short: "GATE", xp: 8, hp: 160,
                  costs: [{ id: "planks", qty: 4 }, { id: "metal", qty: 1 }],
-                 edge: true, low: true, swing: true },
+                 edge: true, low: true, swing: true,
+                 note: "low — shoot over it, zombies can't cross" },
     bed:       { name: "Bed", short: "BED", xp: 14, hp: 120,
                  costs: [{ id: "planks", qty: 6 }, { id: "cloth", qty: 2 }],
                  note: "respawn point + sleep to dawn" },
@@ -17492,6 +17550,7 @@
       col = collideBox(cx, cz, alongX ? 1.0 : 0.24, alongX ? 0.24 : 1.0);
       col.y0 = pc.level * BASE_LEVEL_H;
       col.y1 = col.y0 + (def.low ? 1.35 : BASE_LEVEL_H);
+      if (def.low) col.shotTop = col.y1;
     } else if (pc.type === "bed" || pc.type === "doghouse" ||
                pc.type === "homepost") {
       var sideways = pc.rot % 2 === 1;
@@ -18995,18 +19054,31 @@
           }
         });
       });
-      /* dismantling: the only source of cloth (duffle/snare) */
-      ["duffleBag", "snareTrap", "trowel"].forEach(function (did) {
+      /* dismantling: the only source of cloth
+         (duffle/snare/gas can) */
+      ["duffleBag", "snareTrap", "trowel", "gasCan"].forEach(function (did) {
         var n = countInSlots(INV.slots, did);
         if (!n) return;
-        var y = DISMANTLE_YIELD[did];
+        var emptiestFuel = did === "gasCan"
+          ? Math.min.apply(null, gasCansCarried().map(function (c) {
+              return Math.round(c.fuel || 0);
+            }))
+          : 0;
         benchItems.push({
           label: "Dismantle " + itemDef(did).name.toLowerCase() +
-            " → +" + y.qty + " " + itemDef(y.id).name.toLowerCase(),
-          small: n + " in your bag · have " + countItem(y.id) + " " +
-            itemDef(y.id).name.toLowerCase() +
-            (did === "snareTrap"
-              ? " · cloth only comes from dismantling" : ""),
+            " → " + dismantleYieldLabel(did),
+          small: n + " in your bag · have " +
+            dismantleYields(did).map(function (y) {
+              return countItem(y.id) + " " +
+                itemDef(y.id).name.toLowerCase();
+            }).join(" · ") +
+            (did === "gasCan"
+              ? emptiestFuel > 0
+                ? " · emptiest can has " + emptiestFuel +
+                  " fuel — lost if dismantled"
+                : " · emptiest can goes first"
+              : did === "snareTrap"
+                ? " · cloth only comes from dismantling" : ""),
           disabled: false,
           fn: function () {
             menuState.confirm = null;
@@ -23344,9 +23416,13 @@
     reloadWeapon: reloadWeapon, fireShotgun: fireShotgun,
     startDraw: startDraw, releaseDraw: releaseDraw, cancelDraw: cancelDraw,
     drawPower: drawPower, craftBow: craftBow, craftArrows: craftArrows,
-    foodTotal: foodTotal, FOOD_CAP: FOOD_CAP, ARROW_CAP: ARROW_CAP,
+    foodTotal: foodTotal, edibleFood: edibleFood,
+    foodPackLabel: foodPackLabel,
+    FOOD_CAP: FOOD_CAP, ARROW_CAP: ARROW_CAP,
     PISTOL_NOISE: PISTOL_NOISE, SHOTGUN_NOISE: SHOTGUN_NOISE,
     searchContainer: searchContainer, attractZombies: attractZombies,
+    shotBlockDist: shotBlockDist, staticBlocked: staticBlocked,
+    isBlocked: isBlocked,
     arrowProjectiles: arrowProjectiles,
     campfires: campfires, buildCampfireHere: buildCampfireHere,
     buildCampfire: buildCampfire, cookFood: cookFood,
@@ -23515,6 +23591,8 @@
     hunterLevel: hunterLevel, hunterBenefitText: hunterBenefitText,
     drySeconds: drySeconds,
     GEAR_RECIPES: GEAR_RECIPES, DISMANTLE_YIELD: DISMANTLE_YIELD,
+    dismantleYields: dismantleYields,
+    dismantleYieldLabel: dismantleYieldLabel,
     craftGear: craftGear, dismantleGearAtBench: dismantleGearAtBench,
     DRYING_RACKS: DRYING_RACKS, RACK_CAPACITY: RACK_CAPACITY,
     buildRack: buildRack, buildDryingRackHere: buildDryingRackHere,
