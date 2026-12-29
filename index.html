@@ -105,8 +105,9 @@
     pointer-events: none;
   }
   #mapStack > * { pointer-events: auto; }
+  :root { --minimap-w: 240px; }
   #minimap {
-    width: min(150px, 36vw); height: auto; aspect-ratio: 372 / 260;
+    width: min(var(--minimap-w), 42vw); height: auto; aspect-ratio: 372 / 260;
     border-radius: 12px; cursor: pointer;
     border: 1px solid rgba(255, 240, 214, .3);
     background: rgba(24, 38, 30, .72);
@@ -783,6 +784,7 @@
   <div class="settingsLabel">Sound</div>
   <button id="ambienceBtn" class="settingsAction" type="button">Ambience: Low<small>wind, birds by day, crickets &amp; owls by night — muffled indoors</small></button>
   <div class="settingsLabel">Graphics</div>
+  <button id="minimapBtn" class="settingsAction" type="button">Minimap size: Standard<small>desktop map size — phones keep the compact map</small></button>
   <button id="qualityBtn" class="settingsAction" type="button">Quality: Auto<small>starts sharp, eases down only if fps sags</small></button>
   <div id="perfStats"></div>
   <button id="newGameBtn" type="button">New Game<small>fresh survivor, 16–24 vehicles roll into town · erases your current save</small></button>
@@ -1162,6 +1164,51 @@
   var BASE = null;        /* claim state, built in the Phase 15 section */
   var BASE_PIECES = [];   /* placed pieces {type,gx,gz,rot,level,tier,hp,...} */
   var savedBase = null;   /* restored once the base builder exists */
+  /* Phase 16: claimed-house shell segments, demolishable interior
+     furniture/partitions, and clearable vacant lots. Registries are
+     declared before the town builds so every builder can enrol its
+     pieces; behaviour + restore live in the Phase 16 section. */
+  var SHELL_SEGMENTS = [];
+  var DEMOLISHABLES = [];
+  var WORLD_STATE = { rev: 0, snapRev: -1, snapAt: -99,
+                      ownStash: null, stashTaken: false };
+  var savedWorldState = null;
+  var MINIMAP_SIZES = [
+    { name: "Compact", px: 170 }, { name: "Standard", px: 240 },
+    { name: "Large", px: 320 }
+  ];
+  var minimapSizeIdx = 1;
+  var mmStaticDirty = true;
+  var VACANT_LOTS = [
+    { id: "pine-meadow", name: "Pine Meadow Lot", x: -26, z: -64,
+      minX: -36, maxX: -16, minZ: -72, maxZ: -56 },
+    { id: "harlow", name: "Harlow Vacant Lot", x: 26, z: -99,
+      minX: 16, maxX: 36, minZ: -106, maxZ: -92 },
+    { id: "north", name: "North Vacant Lot", x: -26, z: -133,
+      minX: -36, maxX: -16, minZ: -140, maxZ: -126 }
+  ];
+  var LOT_VEHICLE_NAMES = ["Pine Meadow lot pickup",
+    "Harlow lot wagon", "North lot hatchback"];
+  function worldSlug(text) {
+    return String(text || "piece").toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  }
+  function registerDemolishable(opts) {
+    if (!opts) return null;
+    var entry = {
+      id: opts.id || (worldSlug(opts.building || opts.lot || "world") +
+        ":" + worldSlug(opts.label) + ":" +
+        Math.round(opts.x * 10) + ":" + Math.round(opts.z * 10)),
+      label: opts.label || "Furniture", building: opts.building || null,
+      lot: opts.lot || null, x: opts.x, z: opts.z,
+      objects: opts.objects || [], colliders: opts.colliders || [],
+      yields: opts.yields || [{ id: "planks", qty: 2 }],
+      bounds: opts.bounds || null, cleanupParent: opts.cleanupParent || null,
+      onDemolish: opts.onDemolish || null, demolished: false
+    };
+    DEMOLISHABLES.push(entry);
+    return entry;
+  }
 
   /* ---------------- ground, road, sidewalks ---------------- */
   var world = new THREE.Group(); scene.add(world);
@@ -1377,6 +1424,28 @@
     box(g, 0.07, h, 0.05, mat(0xf7f1e2, 0.7), 0, 0, 0.08);
     box(g, w, 0.07, 0.05, mat(0xf7f1e2, 0.7), 0, 0, 0.08);
     box(g, w + 0.3, 0.12, 0.24, mat(0xe8dfca, 0.8), 0, -h / 2 - 0.1, 0.06);
+    /* Phase 16: every building window is a reinforceable shell
+       segment (bars / scrap frame, HP, breach). */
+    if (typeof buildings !== "undefined" && buildings) {
+      for (var bi = 0; bi < buildings.length; bi++) {
+        var bb = buildings[bi];
+        if (Math.abs(parent.position.x - bb.cx) > 0.01 ||
+            Math.abs(parent.position.z - bb.cz) > 0.01) continue;
+        var side = "front", best = Math.abs(z - bb.hd);
+        if (Math.abs(z + bb.hd) < best) { side = "back"; best = Math.abs(z + bb.hd); }
+        if (Math.abs(Math.abs(x) - bb.hw) < best)
+          side = x < 0 ? "west" : "east";
+        registerShellSegment(bb, {
+          kind: "window", side: side, parent: parent,
+          lx: x, ly: y, lz: z, ry: ry || 0, w: w, h: h,
+          x: bb.cx + x, z: bb.cz + z,
+          span: (side === "west" || side === "east")
+            ? [bb.cz + z - w / 2, bb.cz + z + w / 2]
+            : [bb.cx + x - w / 2, bb.cx + x + w / 2]
+        });
+        break;
+      }
+    }
     return g;
   }
   function doorUnit(parent, x, y, z, color, ry) {
@@ -1481,6 +1550,176 @@
     return obj;
   }
 
+
+  /* ---------------- Phase 16: house shell segments ----------------
+     Every enterable building's walls (in ~2-unit chunks), windows
+     and front door enrol as segments with tier/HP. Claimed-house
+     reinforcement adds visible bands/bars/scrap plates; a segment
+     pounded to 0 HP breaches — the wall collider is rebuilt around
+     the hole so zombies (and you) can actually come through, and
+     repair closes it again. Overlays are built lazily, only for
+     reinforced/breached segments, to protect phone FPS. */
+  var SHELL_TIER_MULT = [1, 1.8, 3];
+  var SHELL_BASE_HP = { wall: 500, window: 260, door: 420 };
+  var shellTierMats = null;
+  function shellMats() {
+    if (!shellTierMats) shellTierMats = {
+      band: mat(0x8a6a44, 0.8), strap: mat(0x6e7278, 0.45, 0.65),
+      plate: mat(0x596068, 0.5, 0.7), plate2: mat(0x454b52, 0.55, 0.72),
+      rivet: mat(0xb9c0c7, 0.35, 0.8), hole: mat(0x171310, 0.98),
+      splinter: mat(0x7d5c38, 0.9)
+    };
+    return shellTierMats;
+  }
+  function shellMaxHp(seg) {
+    return Math.round(SHELL_BASE_HP[seg.kind] * SHELL_TIER_MULT[seg.tier]);
+  }
+  function registerShellSegment(b, o) {
+    var seg = {
+      id: worldSlug(b.name) + ":" + o.kind + ":" + o.side + ":" +
+        Math.round(o.x * 10) + ":" + Math.round(o.z * 10) + ":" +
+        Math.round((o.ly || 1.3) * 10),
+      building: b.name, buildingObj: b, kind: o.kind, side: o.side,
+      label: (o.side === "front" ? "Front " : o.side === "back" ? "Back " :
+              o.side === "west" ? "West " : "East ") +
+             (o.kind === "wall" ? "wall" : o.kind),
+      x: o.x, z: o.z, lx: o.lx, ly: o.ly == null ? 1.3 : o.ly, lz: o.lz,
+      ry: o.ry || 0, w: o.w || 2, h: o.h || 2.5, parent: o.parent,
+      span: o.span || null, tier: 0, hp: 0, breached: false,
+      overlay: null, door: o.door || null
+    };
+    seg.hp = shellMaxHp(seg);
+    SHELL_SEGMENTS.push(seg);
+    return seg;
+  }
+  function shellSegmentById(id) {
+    for (var i = 0; i < SHELL_SEGMENTS.length; i++)
+      if (SHELL_SEGMENTS[i].id === id) return SHELL_SEGMENTS[i];
+    return null;
+  }
+  function refreshShellSegmentVisual(seg) {
+    if (seg.overlay && seg.overlay.parent)
+      seg.overlay.parent.remove(seg.overlay);
+    seg.overlay = null;
+    if (seg.tier === 0 && !seg.breached) {
+      if (seg.kind === "door" && seg.door) seg.door.pivot.visible = true;
+      return;
+    }
+    var M = shellMats();
+    var g = new THREE.Group();
+    g.position.set(seg.lx, seg.ly, seg.lz);
+    g.rotation.y = seg.ry;
+    g.userData.shellOverlay = true;
+    seg.parent.add(g);
+    seg.overlay = g;
+    var w = seg.w, h = seg.h;
+    if (seg.breached) {
+      var hw2 = Math.min(w, seg.kind === "window" ? w : 1.7);
+      var hh = seg.kind === "window" ? h : 2.25;
+      var dark = box(g, hw2, hh, 0.1, M.hole, 0,
+        seg.kind === "window" ? 0 : hh / 2 - seg.ly + 0.02, 0);
+      dark.castShadow = false;
+      [-0.32, 0.05, 0.36].forEach(function (fx, i) {
+        var sp = box(g, 0.14, hh * 0.72, 0.07, M.splinter,
+          fx * hw2, (seg.kind === "window" ? 0 : hh / 2 - seg.ly) +
+          (i - 1) * 0.18, 0.12);
+        sp.rotation.z = (i - 1) * 0.38;
+      });
+      if (seg.kind === "door" && seg.door) seg.door.pivot.visible = false;
+    } else if (seg.kind === "window") {
+      var barMat = seg.tier >= 2 ? M.plate : M.strap;
+      var bt = seg.tier >= 2 ? 0.11 : 0.07;
+      [-0.3, 0, 0.3].forEach(function (fx) {
+        box(g, bt, h + 0.24, bt, barMat, fx * w, 0, 0.16);
+        box(g, bt, h + 0.24, bt, barMat, fx * w, 0, -0.16);
+      });
+      [-0.32, 0.32].forEach(function (fy) {
+        box(g, w + 0.3, bt, bt, barMat, 0, fy * h, 0.16);
+        box(g, w + 0.3, bt, bt, barMat, 0, fy * h, -0.16);
+      });
+      if (seg.tier >= 2) {
+        box(g, w + 0.42, 0.2, 0.12, M.plate2, 0, h / 2 + 0.18, 0.14);
+        box(g, w + 0.42, 0.2, 0.12, M.plate2, 0, -h / 2 - 0.18, 0.14);
+      }
+    } else {
+      /* wall / door: bands + straps, then scrap plates */
+      var ph = Math.min(h, 2.5), cy = seg.kind === "door" ? 0 : ph / 2 - seg.ly;
+      [0.25, 0.72].forEach(function (fy) {
+        var by = cy - ph / 2 + ph * fy;
+        box(g, w * 0.96, 0.2, 0.09, M.band, 0, by, 0.23);
+        box(g, w * 0.96, 0.2, 0.09, M.band, 0, by, -0.23);
+      });
+      [-0.34, 0.34].forEach(function (fx) {
+        box(g, 0.16, ph * 0.94, 0.08, M.strap, fx * w, cy, 0.24);
+        box(g, 0.16, ph * 0.94, 0.08, M.strap, fx * w, cy, -0.24);
+      });
+      if (seg.tier >= 2) {
+        [0.27, -0.27].forEach(function (zo, zi) {
+          box(g, w * 0.9, ph * 0.8, 0.07, zi ? M.plate2 : M.plate,
+            0, cy, zo);
+          [-0.38, 0.38].forEach(function (fx) {
+            [-0.32, 0.32].forEach(function (fy) {
+              ball(g, 0.045, M.rivet, fx * w, cy + fy * ph,
+                zo + (zi ? -0.06 : 0.06));
+            });
+          });
+        });
+        if (seg.kind === "door" && seg.door) seg.door.pivot.visible = true;
+      }
+    }
+    if (seg.side === "front" && seg.kind !== "door")
+      registerFade(seg.buildingObj, g);
+    else registerGhost(seg.buildingObj, g);
+  }
+  /* Rebuild one building's wall colliders around any breached
+     spans. Long walls stay single colliders until a breach splits
+     them, so the common case costs nothing. */
+  function rebuildShellColliders(b) {
+    if (!b.shellSides) return;
+    boxColliders = boxColliders.filter(function (c) {
+      return !(c.shellBuilding === b.name && c.shellWall);
+    });
+    b.shellSides.forEach(function (side) {
+      var spans = [];
+      SHELL_SEGMENTS.forEach(function (seg) {
+        if (seg.building !== b.name || !seg.breached || !seg.span) return;
+        if (seg.side !== side.side) return;
+        if (seg.kind === "window" && seg.ly - seg.h / 2 > 1.25) return;
+        spans.push([seg.span[0] - 0.12, seg.span[1] + 0.12]);
+      });
+      spans.sort(function (a, c) { return a[0] - c[0]; });
+      var cursor = side.start;
+      function emit(a, z) {
+        if (z - a < 0.12) return;
+        var c = side.axis === "x"
+          ? collideBox((a + z) / 2, side.fixed, (z - a) / 2, side.half)
+          : collideBox(side.fixed, (a + z) / 2, side.half, (z - a) / 2);
+        c.shellBuilding = b.name; c.shellWall = true; c.shellSide = side.side;
+      }
+      spans.forEach(function (sp) {
+        emit(cursor, Math.max(cursor, Math.min(sp[0], side.end)));
+        cursor = Math.max(cursor, sp[1]);
+      });
+      emit(cursor, side.end);
+    });
+  }
+  function setShellBreached(seg, breached) {
+    seg.breached = !!breached;
+    if (seg.kind === "door" && seg.door) {
+      var d = seg.door, c = d.collider;
+      if (seg.breached) {
+        d.target = 1; d.openAmt = 1;
+        c.minX = d.x - 0.03; c.maxX = d.x + 0.03;
+        c.minZ = d.z - 0.03; c.maxZ = d.z + 0.03;
+      } else {
+        d.target = 0; d.openAmt = 0; d.pivot.rotation.y = 0;
+        c.minX = d.x - 0.78; c.maxX = d.x + 0.78;
+        c.minZ = d.z - 0.48; c.maxZ = d.z + 0.12;
+      }
+    } else rebuildShellColliders(seg.buildingObj);
+    refreshShellSegmentVisual(seg);
+  }
+
   /* opts: name,cx,cz,w,d,h,ext,intMat,floorMat,plinthMat,frontWindows[{x,y,w,h}] */
   function makeShell(g, o) {
     var b = {
@@ -1503,17 +1742,67 @@
        blocked band is far wider than any single movement step —
        back/side/front walls are solid, the door gap is the only way in.
        Side colliders run the full depth so corners are sealed. */
-    collideBox(o.cx, o.cz - b.hd + T / 2 - 0.3, b.hw + 0.3, T / 2 + 0.34);
-    collideBox(o.cx - b.hw + T / 2 - 0.3, o.cz, T / 2 + 0.34, b.hd + 0.3);
-    collideBox(o.cx + b.hw - T / 2 + 0.3, o.cz, T / 2 + 0.34, b.hd + 0.3);
+    b.shellSides = [
+      { side: "back", axis: "x", start: o.cx - b.hw - 0.3,
+        end: o.cx + b.hw + 0.3, fixed: o.cz - b.hd + T / 2 - 0.3,
+        half: T / 2 + 0.34 },
+      { side: "west", axis: "z", start: o.cz - b.hd - 0.3,
+        end: o.cz + b.hd + 0.3, fixed: o.cx - b.hw + T / 2 - 0.3,
+        half: T / 2 + 0.34 },
+      { side: "east", axis: "z", start: o.cz - b.hd - 0.3,
+        end: o.cz + b.hd + 0.3, fixed: o.cx + b.hw - T / 2 + 0.3,
+        half: T / 2 + 0.34 }
+    ];
     /* front wall: two segments + lintel over the door gap (fades) */
     var segW = (o.w - doorW) / 2;
     var fl = box(g, segW, o.h, T, o.ext, -(doorW / 2 + segW / 2), o.h / 2, frontZl);
     var fr = box(g, segW, o.h, T, o.ext, (doorW / 2 + segW / 2), o.h / 2, frontZl);
     var lintel = box(g, doorW, o.h - doorH, T, o.ext, 0, doorH + (o.h - doorH) / 2, frontZl);
     registerFade(b, fl); registerFade(b, fr); registerFade(b, lintel);
-    collideBox(o.cx - (doorW / 2 + segW / 2), b.frontZ - T / 2 + 0.08, segW / 2, T / 2 + 0.12);
-    collideBox(o.cx + (doorW / 2 + segW / 2), b.frontZ - T / 2 + 0.08, segW / 2, T / 2 + 0.12);
+    b.shellSides.push(
+      { side: "front", axis: "x", start: o.cx - b.hw,
+        end: o.cx - doorW / 2, fixed: b.frontZ - T / 2 + 0.08,
+        half: T / 2 + 0.12 },
+      { side: "front", axis: "x", start: o.cx + doorW / 2,
+        end: o.cx + b.hw, fixed: b.frontZ - T / 2 + 0.08,
+        half: T / 2 + 0.12 });
+    rebuildShellColliders(b);
+    /* Phase 16: wall chunks (~2 units) as reinforceable segments */
+    (function shellChunks() {
+      function chunks(side, from, to, place) {
+        var n = Math.max(1, Math.round((to - from) / 2));
+        for (var i = 0; i < n; i++) {
+          var a = from + (to - from) * i / n;
+          var z = from + (to - from) * (i + 1) / n;
+          place(side, a, z, (a + z) / 2, z - a);
+        }
+      }
+      chunks("back", o.cx - b.hw, o.cx + b.hw, function (side, a, z, mid, len) {
+        registerShellSegment(b, { kind: "wall", side: side, parent: g,
+          lx: mid - o.cx, ly: 1.3, lz: backZl, w: len, h: o.h,
+          x: mid, z: o.cz - b.hd, span: [a, z] });
+      });
+      chunks("west", o.cz - b.hd, o.cz + b.hd, function (side, a, z, mid, len) {
+        registerShellSegment(b, { kind: "wall", side: side, parent: g,
+          lx: -sideXl, ly: 1.3, lz: mid - o.cz, ry: Math.PI / 2,
+          w: len, h: o.h, x: o.cx - b.hw, z: mid, span: [a, z] });
+      });
+      chunks("east", o.cz - b.hd, o.cz + b.hd, function (side, a, z, mid, len) {
+        registerShellSegment(b, { kind: "wall", side: side, parent: g,
+          lx: sideXl, ly: 1.3, lz: mid - o.cz, ry: Math.PI / 2,
+          w: len, h: o.h, x: o.cx + b.hw, z: mid, span: [a, z] });
+      });
+      chunks("front", o.cx - b.hw, o.cx - doorW / 2, function (side, a, z, mid, len) {
+        registerShellSegment(b, { kind: "wall", side: side, parent: g,
+          lx: mid - o.cx, ly: 1.3, lz: frontZl, w: len, h: o.h,
+          x: mid, z: b.frontZ, span: [a, z] });
+      });
+      chunks("front", o.cx + doorW / 2, o.cx + b.hw, function (side, a, z, mid, len) {
+        registerShellSegment(b, { kind: "wall", side: side, parent: g,
+          lx: mid - o.cx, ly: 1.3, lz: frontZl, w: len, h: o.h,
+          x: mid, z: b.frontZ, span: [a, z] });
+      });
+    })();
     /* interior liners (painted inside faces) */
     function liner(w2, h2, x, y, z, ry, fade) {
       var m = plane(g, w2, h2, o.intMat, x, y, z, 0, ry);
@@ -1598,6 +1887,13 @@
       pivot: pivot, panel: panel, openAmt: 0, target: 0,
       collider: collideBox(b.cx, z, 0.78, 0.3)
     };
+    door.collider.shellBuilding = b.name;
+    door.collider.shellDoor = true;
+    door.shellSegment = registerShellSegment(b, {
+      kind: "door", side: "front", parent: pivot, door: door,
+      lx: 0.57, ly: 1.26, lz: 0, w: 1.14, h: 2.44,
+      x: b.cx, z: b.frontZ, span: null
+    });
     b.door = door;
     doors.push(door);
     return door;
@@ -1847,11 +2143,13 @@
     registerPorchRoof(b, porchRoof, 4.9);
     [-2.1, 2.1].forEach(function (x) {
       cyl(g, 0.09, 0.09, 2.6, mat(0xf7f1e2, 0.7), x, 1.75, 6.3);
-      collideCircle(17 + x, -10.5 + 6.3, 0.16);
+      var postC = collideCircle(17 + x, -10.5 + 6.3, 0.16);
+      postC.shellBuilding = b.name; postC.porch = true;
       /* porch side rails */
       box(g, 0.07, 0.07, 1.9, mat(0xf3ead6, 0.85), x, 1.25, 5.45);
       box(g, 0.07, 0.07, 1.9, mat(0xf3ead6, 0.85), x, 0.85, 5.45);
-      collideBox(17 + x, -10.5 + 5.45, 0.1, 0.95, 1.29);
+      var railC = collideBox(17 + x, -10.5 + 5.45, 0.1, 0.95, 1.29);
+      railC.shellBuilding = b.name; railC.porch = true;
     });
     box(g, 1.7, 0.16, 0.5, mat(0xa98a66, 0.9), 0, 0.1, 6.75);
 
@@ -2720,13 +3018,15 @@
     var stumpTop = cyl(world, 0.29 * s, 0.29 * s, 0.05,
       mat(0xd9bd8f, 0.9), x, 0.56 * s, z, 10);
     stump.visible = stumpTop.visible = false;
-    trees.push({
+    var treeEntry = {
       group: g, x: x, z: z, s: s, hp: 3, maxHp: 3, state: "standing",
       shake: 0, fallT: 0, fallDirX: 1, fallDirZ: 0, regrowT: 0,
       collider: trunkCollider, colliderR: 0.42 * s,
       stump: stump, stumpTop: stumpTop,
       growFrom: 1, growTo: 1, growNext: null
-    });
+    };
+    trunkCollider.tree = treeEntry;
+    trees.push(treeEntry);
     return g;
   }
   /* placements audited against every building footprint (trunk AND
@@ -2830,20 +3130,48 @@
 
     /* local-coords interior builder; colliders land in world space */
     function room(g, cx, cz) {
+      var bName = null;
+      buildings.forEach(function (bb) {
+        if (Math.abs(bb.cx - cx) < 0.01 && Math.abs(bb.cz - cz) < 0.01)
+          bName = bb.name;
+      });
+      function enrol(m, c, w, h, d, lx, lz, round) {
+        if (!bName || !c) return;
+        var partition = h >= 1.8 && Math.min(w, d) <= 0.4;
+        var big = Math.max(w, d) >= 2.2;
+        registerDemolishable({
+          label: partition ? "Partition wall" :
+            round && w < 1 ? "Wood stove" : round ? "Dining table & chairs" :
+            big ? "Counter / shelving" : "Furniture",
+          building: bName, x: cx + lx, z: cz + lz,
+          objects: [m], colliders: [c], cleanupParent: g,
+          bounds: { minX: cx + lx - (round && w >= 1 ? 1.5 : w / 2 + 0.08),
+                    maxX: cx + lx + (round && w >= 1 ? 1.5 : w / 2 + 0.08),
+                    minZ: cz + lz - (round && w >= 1 ? 1.5 : d / 2 + 0.08),
+                    maxZ: cz + lz + (round && w >= 1 ? 1.5 : d / 2 + 0.08) },
+          yields: partition ? [{ id: "planks", qty: 4 }, { id: "logs", qty: 1 }]
+            : round && w < 1 ? [{ id: "metal", qty: 2 }]
+            : big ? [{ id: "planks", qty: 3 }, { id: "metal", qty: 1 }]
+            : [{ id: "planks", qty: 2 }]
+        });
+      }
       return {
         box: function (w, h, d, material, lx, y, lz, ry, collide) {
           var m = box(g, w, h, d, material, lx, y, lz, ry);
-          if (collide) collideBox(cx + lx, cz + lz, (ry ? d : w) / 2, (ry ? w : d) / 2);
+          var c = collide ? collideBox(cx + lx, cz + lz, (ry ? d : w) / 2, (ry ? w : d) / 2) : null;
+          enrol(m, c, ry ? d : w, h, ry ? w : d, lx, lz, false);
           return m;
         },
         rbox: function (w, h, d, material, lx, y, lz, radius, collide) {
           var m = rbox(g, w, h, d, material, lx, y, lz, radius);
-          if (collide) collideBox(cx + lx, cz + lz, w / 2, d / 2);
+          var c = collide ? collideBox(cx + lx, cz + lz, w / 2, d / 2) : null;
+          enrol(m, c, w, h, d, lx, lz, false);
           return m;
         },
         cyl: function (r1, r2, h, material, lx, y, lz, seg, collideR) {
           var m = cyl(g, r1, r2, h, material, lx, y, lz, seg);
-          if (collideR) collideCircle(cx + lx, cz + lz, collideR);
+          var c = collideR ? collideCircle(cx + lx, cz + lz, collideR) : null;
+          enrol(m, c, r1 * 2, h, r1 * 2, lx, lz, true);
           return m;
         },
         ball: function (r, material, lx, y, lz, sx, sy, sz) {
@@ -2914,7 +3242,8 @@
       registerPorchRoof(b, porchRoof, 4.5);
       [-1.9, 1.9].forEach(function (x) {
         cyl(g, 0.09, 0.09, 2.7, mat(0xf7f1e2, 0.7), x, 1.55, 6.1);
-        collideCircle(cx + x, cz + 6.1, 0.16);
+        var postC2 = collideCircle(cx + x, cz + 6.1, 0.16);
+        postC2.shellBuilding = b.name; postC2.porch = true;
       });
       /* interior: living corner, dining set, bed, fridge */
       var r = room(g, cx, cz);
@@ -2922,7 +3251,10 @@
       var sofa = new THREE.Group(); sofa.position.set(-3.4, 0, 0.6); sofa.rotation.y = Math.PI / 2; g.add(sofa);
       rbox(sofa, 2.4, 0.55, 1.0, mat(0x8a6b4a, 0.9), 0, 0.45, 0, 0.1);
       rbox(sofa, 2.4, 0.85, 0.28, mat(0x8a6b4a, 0.9), 0, 0.95, -0.42, 0.09);
-      collideBox(cx - 3.4, cz + 0.6, 0.62, 1.32);
+      var sofaC = collideBox(cx - 3.4, cz + 0.6, 0.62, 1.32);
+      registerDemolishable({ label: "Sofa", building: name,
+        x: cx - 3.4, z: cz + 0.6, objects: [sofa], colliders: [sofaC],
+        yields: [{ id: "planks", qty: 2 }, { id: "cloth", qty: 2 }] });
       r.box(0.5, 0.6, 2.0, woodDark, -4.35, 0.36, 0.6, 0, true);
       r.box(0.09, 1.05, 1.7, mat(0x22252a, 0.4, 0.4), -4.35, 1.4, 0.6);
       r.cyl(0.8, 0.8, 0.09, woodMid, 2.9, 0.8, 1.6, 20, 1.0);
@@ -2935,7 +3267,10 @@
       rbox(bed, 2.45, 0.34, 1.62, mat(0xf3ead6, 0.95), 0, 0.62, 0, 0.07);
       rbox(bed, 1.65, 0.2, 1.66, mat(0xa5524a, 0.95), 0.4, 0.78, 0, 0.06);
       rbox(bed, 0.6, 0.2, 0.9, mat(0xffffff, 0.95), -0.88, 0.85, 0, 0.08);
-      collideBox(cx - 3.1, cz - 3.15, 1.38, 0.94);
+      var bedC = collideBox(cx - 3.1, cz - 3.15, 1.38, 0.94);
+      registerDemolishable({ label: "Bed", building: name,
+        x: cx - 3.1, z: cz - 3.15, objects: [bed], colliders: [bedC],
+        yields: [{ id: "planks", qty: 3 }, { id: "cloth", qty: 1 }] });
       r.box(1.7, 1.05, 0.6, woodMid, 0.4, 0.59, -3.95, 0, true);   /* dresser */
       if (dresserLoot) {
         pendingContainers.push({
@@ -2949,6 +3284,9 @@
         G.food += 1; G.rawFood += 2;
         return "Leftovers ×1 + raw meat & veg ×2 — cook raw food at a campfire (build one in the gear menu)";
       });
+      /* bedroom partition (demolishable) with a doorway gap */
+      r.box(0.16, 2.7, 2.6, mat(0xefe3cc, 0.92), -1.25, 1.41, -3.0, 0, true);
+      r.box(2.2, 2.7, 0.16, mat(0xefe3cc, 0.92), -3.7, 1.41, -1.7, 0, true);
       r.cyl(0.3, 0.24, 0.5, mat(0xa9603f, 0.9), 1.9, 0.31, 3.6, 12, 0.4);
       r.ball(0.48, leafMats[1], 1.9, 0.95, 3.6, 1, 1.15, 1);
       return b;
@@ -3423,7 +3761,8 @@
         registerPorchRoof(b, porchRoof, 5.5);
         [-2.4, 2.4].forEach(function (x) {
           cyl(g, 0.09, 0.09, 2.7, mat(0xf7f1e2, 0.7), x, 1.55, 6.25);
-          collideCircle(cx + x, cz + 6.25, 0.16);
+          var postC3 = collideCircle(cx + x, cz + 6.25, 0.16);
+          postC3.shellBuilding = b.name; postC3.porch = true;
         });
         /* interior: stove, sofa, dining, bed, pantry, dresser */
         var r = room(g, cx, cz);
@@ -3431,7 +3770,10 @@
         var sofa = new THREE.Group(); sofa.position.set(-3.9, 0, 0.7); sofa.rotation.y = Math.PI / 2; g.add(sofa);
         rbox(sofa, 2.5, 0.55, 1.0, mat(0x7a8a5d, 0.9), 0, 0.45, 0, 0.1);
         rbox(sofa, 2.5, 0.85, 0.28, mat(0x7a8a5d, 0.9), 0, 0.95, -0.42, 0.09);
-        collideBox(cx - 3.9, cz + 0.7, 0.62, 1.38);
+        var fSofaC = collideBox(cx - 3.9, cz + 0.7, 0.62, 1.38);
+        registerDemolishable({ label: "Sofa", building: b.name,
+          x: cx - 3.9, z: cz + 0.7, objects: [sofa], colliders: [fSofaC],
+          yields: [{ id: "planks", qty: 2 }, { id: "cloth", qty: 2 }] });
         /* wood stove with a warm glow */
         r.cyl(0.42, 0.46, 0.95, mat(0x2b2f34, 0.55, 0.5), -4.6, 0.55, -3.4, 14, 0.55);
         r.cyl(0.11, 0.11, 2.4, mat(0x3a3f45, 0.5, 0.6), -4.6, 2.2, -3.4, 10);
@@ -3449,7 +3791,10 @@
         rbox(bed, 2.45, 0.34, 1.62, mat(0xf3ead6, 0.95), 0, 0.62, 0, 0.07);
         rbox(bed, 1.65, 0.2, 1.66, mat(0x4a7a5d, 0.95), 0.4, 0.78, 0, 0.06);
         rbox(bed, 0.6, 0.2, 0.9, mat(0xffffff, 0.95), -0.88, 0.85, 0, 0.08);
-        collideBox(cx - 2.9, cz - 3.2, 1.38, 0.94);
+        var fBedC = collideBox(cx - 2.9, cz - 3.2, 1.38, 0.94);
+        registerDemolishable({ label: "Bed", building: b.name,
+          x: cx - 2.9, z: cz - 3.2, objects: [bed], colliders: [fBedC],
+          yields: [{ id: "planks", qty: 3 }, { id: "cloth", qty: 1 }] });
         /* dresser: shotgun shells in the top drawer */
         r.box(1.7, 1.05, 0.6, woodMid, 0.2, 0.59, -3.95, 0, true);
         pendingContainers.push({
@@ -4040,6 +4385,10 @@
   })();
 
 
+  /* Phase 16 vacant lots (built before save load so lot trees +
+     vehicles take part in save indices / restore like the rest) */
+  buildVacantLots();
+
   /* ---------------- backdrop: hills, far houses, clouds ---------------- */
   (function backdrop() {
     var hillMat = mat(0x7d9b7a, 1, 0, true);
@@ -4276,13 +4625,14 @@
     var y = bodyY || 0;
     return y + 0.4 >= b.y0 && y <= (b.y1 == null ? b.y0 + 2.6 : b.y1) - 0.3;
   }
-  function staticBlocked(nx, nz, r, bodyY, forShot) {
+  function staticBlocked(nx, nz, r, bodyY, forShot, ignoreCollider) {
     if (nx < BOUNDS.minX || nx > BOUNDS.maxX || nz < BOUNDS.minZ || nz > BOUNDS.maxZ) return true;
     for (var i = 0; i < boxColliders.length; i++) {
       var b = boxColliders[i];
       /* shots pass over/through low fences, rails and gates;
          bodies (player, zombies, NPCs, cars) never do */
       if (forShot && b.shotTop != null) continue;
+      if (ignoreCollider && ignoreCollider(b)) continue;
       if (!colliderAtHeight(b, bodyY)) continue;
       var cx = Math.max(b.minX, Math.min(nx, b.maxX));
       var cz = Math.max(b.minZ, Math.min(nz, b.maxZ));
@@ -4291,13 +4641,14 @@
     }
     for (var j = 0; j < circleColliders.length; j++) {
       var c = circleColliders[j];
+      if (ignoreCollider && ignoreCollider(c)) continue;
       var ex = nx - c.x, ez = nz - c.z, rr = r + c.r;
       if (ex * ex + ez * ez < rr * rr) return true;
     }
     return false;
   }
-  function isBlocked(nx, nz, r, ignoreCar, bodyY) {
-    if (staticBlocked(nx, nz, r, bodyY)) return true;
+  function isBlocked(nx, nz, r, ignoreCar, bodyY, ignoreCollider) {
+    if (staticBlocked(nx, nz, r, bodyY, false, ignoreCollider)) return true;
     for (var k = 0; k < cars.length; k++) {
       if (cars[k] === ignoreCar) continue;
       if (carBlocksPoint(cars[k], nx, nz, r)) return true;
@@ -6481,7 +6832,8 @@
      16-cap rules after that. The farm tractor/pickup/scooter stay. */
   function adjustVehiclesForNewGame(target) {
     target = Math.max(16, Math.min(24, Math.floor(target) || 18));
-    var keep = ["Farm tractor", "Farm pickup", "Farm scooter"];
+    var keep = ["Farm tractor", "Farm pickup", "Farm scooter"]
+      .concat(LOT_VEHICLE_NAMES);
     while (cars.length > target) {
       var removable = cars.filter(function (c) {
         return keep.indexOf(c.name) < 0 && c !== drivingCar;
@@ -7202,7 +7554,10 @@
     try {
       syncCounts();
       var data = {
-        v: 15, day: G.day, mechanicXP: G.mechanicXP,
+        v: 16, day: G.day, mechanicXP: G.mechanicXP,
+        minimapSize: minimapSizeIdx,
+        world: (typeof serializeWorldStateForSave === "function")
+          ? serializeWorldStateForSave() : null,
         builderXP: G.builderXP || 0,
         base: (typeof serializeBaseForSave === "function")
           ? serializeBaseForSave() : null,
@@ -7338,9 +7693,12 @@
         car.trunkItems = new Array(vehicleTrunkCapacity(car)).fill(null);
         car.trunkSeeded = true;
       }
-      /* pre-lock saves have no locked field: those vehicles stay
-         unlocked so nobody is trapped out of their own town */
-      car.locked = typeof v.locked === "boolean" ? v.locked : false;
+      /* Phase 16 phone fix: a missing locked field (pre-lock or
+         corrupted save) re-rolls at the normal 40% instead of
+         silently staying unlocked forever — that was the
+         "every car unlocked every phone session" bug. */
+      if (typeof v.locked === "boolean") car.locked = v.locked;
+      else rollVehicleLock(car);
       car.access = Array.isArray(v.access)
         ? v.access.filter(function (id) { return typeof id === "string" && id; })
         : [];
@@ -7449,6 +7807,11 @@
       G.hunterXP = num(d.hunterXP, 0, 999999, 0);
       G.builderXP = num(d.builderXP, 0, 999999, 0);
       if (d.base && typeof d.base === "object") savedBase = d.base;
+      if (typeof d.minimapSize === "number")
+        minimapSizeIdx = Math.max(0, Math.min(2,
+          Math.floor(d.minimapSize)));
+      if (d.world && typeof d.world === "object")
+        savedWorldState = d.world;
       if (d.seenSpecials && typeof d.seenSpecials === "object") {
         G.seenSpecials = {
           runner: !!d.seenSpecials.runner,
@@ -7607,6 +7970,39 @@
       if (Array.isArray(d.vehicles)) {
         var preRestoreCars = cars.slice();
         restoreVehicles(d.vehicles);
+        if ((Number(d.v) || 0) < 16) {
+          /* Phase 16: lot vehicles join an existing save so each
+             vacant lot has its squatter vehicle to clear */
+          preRestoreCars.forEach(function (c) {
+            if (LOT_VEHICLE_NAMES.indexOf(c.name) < 0) return;
+            if (cars.indexOf(c) >= 0) return;
+            rollVehicleLock(c);
+            ensureVehicleState(c);
+            world.add(c.group);
+            cars.push(c);
+          });
+          /* Phase 16 phone lock fix: a pre-v16 save where EVERY
+             vehicle is unlocked with no access grants is the
+             corrupted state (locks never persisted/restored) —
+             re-roll once at the normal 40%, guaranteeing a
+             meaningful minority locked. Mixed states (desktop)
+             and access grants are preserved exactly. */
+          var allUnlocked = cars.length >= 8 && cars.every(function (c) {
+            return !c.locked && (!c.access || c.access.length === 0);
+          });
+          if (allUnlocked) {
+            var lockedCount = 0;
+            cars.forEach(function (c) {
+              if (rollVehicleLock(c)) lockedCount++;
+            });
+            var guard2 = 0;
+            while (lockedCount < Math.ceil(cars.length * 0.25) &&
+                   guard2++ < 60) {
+              var pick = cars[Math.floor(Math.random() * cars.length)];
+              if (!pick.locked) { pick.locked = true; lockedCount++; }
+            }
+          }
+        }
         if ((Number(d.v) || 0) < 11) {
           /* Phase 11: North Harlow vehicles join an existing save */
           preRestoreCars.forEach(function (c) {
@@ -7632,6 +8028,9 @@
           if (isFinite(nf)) car.fuel = Math.max(0, Math.min(100, nf));
           car.group.position.set(car.x, 0, car.z);
           car.group.rotation.y = car.angle - Math.PI / 2;
+          /* legacy save has no lock data at all: roll fresh locks
+             instead of leaving the whole town unlocked */
+          rollVehicleLock(car);
         });
       }
       if ((Number(d.v) || 0) < 11 && !migrationToast) {
@@ -7650,6 +8049,15 @@
           "padded armor are workbench crafts (cloth from dismantling, leather " +
           "from dried rabbit hides). Mara has moved into the farmhouse and " +
           "tends the farm stand — she has work for you, and Biscuit adores her.";
+      }
+      if ((Number(d.v) || 0) === 15 && !migrationToast) {
+        migrationToast = "Phase 16: your claimed house is a real base — "
+          + "snap build pieces onto it (extensions, porch, partitions, "
+          + "second floor), REINFORCE its walls/windows/door through "
+          + "tiers, DEMOLISH furniture for materials. Three vacant lots "
+          + "(Pine Meadow, Harlow, North — marked on the minimap) clear "
+          + "into homesteads. Desktop minimap is bigger (gear menu size), "
+          + "and vehicle locks now persist on phone too.";
       }
       if ((Number(d.v) || 0) === 14 && !migrationToast) {
         migrationToast = "Phase 15: base building — gear menu → Base building. " +
@@ -8149,7 +8557,31 @@
   (function buildInteriors() {
     function ibox(w, h, d, material, x, y, z, ry, collide) {
       var m = box(world, w, h, d, material, x, y, z, ry);
-      if (collide) collideBox(x, z, (ry ? d : w) / 2, (ry ? w : d) / 2);
+      if (collide) {
+        var c = collideBox(x, z, (ry ? d : w) / 2, (ry ? w : d) / 2);
+        var bName = null;
+        buildings.forEach(function (bb) {
+          if (Math.abs(x - bb.cx) < bb.hw && Math.abs(z - bb.cz) < bb.hd)
+            bName = bb.name;
+        });
+        if (bName) {
+          var partition = h >= 1.8 && Math.min(w, d) <= 0.4;
+          var big = Math.max(w, d) >= 2.2;
+          registerDemolishable({
+            label: partition ? "Partition wall" :
+              big ? "Counter / shelving" : "Furniture",
+            building: bName, x: x, z: z, objects: [m], colliders: [c],
+            cleanupParent: world,
+            bounds: { minX: x - (ry ? d : w) / 2 - 0.08,
+                      maxX: x + (ry ? d : w) / 2 + 0.08,
+                      minZ: z - (ry ? w : d) / 2 - 0.08,
+                      maxZ: z + (ry ? w : d) / 2 + 0.08 },
+            yields: partition ? [{ id: "planks", qty: 4 }, { id: "logs", qty: 1 }]
+              : big ? [{ id: "planks", qty: 3 }, { id: "metal", qty: 1 }]
+              : [{ id: "planks", qty: 2 }]
+          });
+        }
+      }
       return m;
     }
     function groupAt(x, z, ry) {
@@ -8217,7 +8649,10 @@
         box(g, 0.16, 0.72, 0.16, steel, 0, 0.4, 0);
         ball(g, 0.11, mat(0xf2b544, 0.6), -0.4, 0.9, 0.15, 1, 0.55, 1).castShadow = false;
         cyl(g, 0.07, 0.09, 0.14, mat(0xf7f1e2, 0.6), 0.42, 0.9, -0.18, 10).castShadow = false;
-        collideBox(x, z, ry ? 1.0 : 0.92, ry ? 0.92 : 1.0);
+        var bc = collideBox(x, z, ry ? 1.0 : 0.92, ry ? 0.92 : 1.0);
+        registerDemolishable({ label: "Diner booth", building: "Starlight Diner",
+          x: x, z: z, objects: [g], colliders: [bc],
+          yields: [{ id: "planks", qty: 3 }, { id: "cloth", qty: 1 }] });
       }
       booth(-22.35, -8.35, 0);
       booth(-22.35, -10.85, 0);
@@ -8232,7 +8667,10 @@
       plane(jb, 0.62, 0.7, new THREE.MeshStandardMaterial({
         color: 0xffe6b8, emissive: 0xffbe6e, emissiveIntensity: 0.85, roughness: 0.4
       }), 0, 1.05, 0.33).castShadow = false;
-      collideCircle(-23.05, -7.15, 0.58);
+      var jbC = collideCircle(-23.05, -7.15, 0.58);
+      registerDemolishable({ label: "Jukebox", building: "Starlight Diner",
+        x: -23.05, z: -7.15, objects: [jb], colliders: [jbC],
+        yields: [{ id: "metal", qty: 2 }, { id: "planks", qty: 1 }] });
 
       /* two round tables in the middle */
       [[-19.1, -11.2], [-15.2, -12.7]].forEach(function (p) {
@@ -8242,7 +8680,13 @@
           rbox(world, 0.48, 0.09, 0.48, redVinyl, p[0] + c[0], 0.5, p[1] + c[1], 0.04);
           box(world, 0.42, 0.46, 0.42, woodDark, p[0] + c[0], 0.25, p[1] + c[1]);
         });
-        collideCircle(p[0], p[1], 0.95);
+        var tc = collideCircle(p[0], p[1], 0.95);
+        registerDemolishable({ label: "Table & chairs", building: "Starlight Diner",
+          x: p[0], z: p[1], objects: [], colliders: [tc],
+          cleanupParent: world,
+          bounds: { minX: p[0] - 1.25, maxX: p[0] + 1.25,
+                    minZ: p[1] - 1.25, maxZ: p[1] + 1.25 },
+          yields: [{ id: "planks", qty: 2 }, { id: "metal", qty: 1 }] });
       });
 
       /* counter with stools, kitchen behind it */
@@ -8316,7 +8760,24 @@
             }
           });
         });
-        collideBox(x, z, ry ? len / 2 : 0.62, ry ? 0.62 : len / 2);
+        var sc = collideBox(x, z, ry ? len / 2 : 0.62, ry ? 0.62 : len / 2);
+        var shelfBounds = {
+          minX: x - (ry ? len / 2 : 0.62), maxX: x + (ry ? len / 2 : 0.62),
+          minZ: z - (ry ? 0.62 : len / 2), maxZ: z + (ry ? 0.62 : len / 2) };
+        registerDemolishable({ label: "Store shelving",
+          building: "Corner Store", x: x, z: z, objects: [g],
+          colliders: [sc], bounds: shelfBounds,
+          yields: [{ id: "planks", qty: 4 }, { id: "metal", qty: 1 }],
+          onDemolish: function () {
+            if (!prodInst) return;
+            var zero = new THREE.Matrix4().makeScale(0, 0, 0);
+            prodSpots.forEach(function (sp, i) {
+              if (sp.x >= shelfBounds.minX && sp.x <= shelfBounds.maxX &&
+                  sp.z >= shelfBounds.minZ && sp.z <= shelfBounds.maxZ)
+                prodInst.setMatrixAt(i, zero);
+            });
+            prodInst.instanceMatrix.needsUpdate = true;
+          } });
       }
       shelfUnit(-3.1, -11.35, 0, 5.3);
       shelfUnit(3.1, -11.35, 0, 5.3);
@@ -8356,7 +8817,10 @@
         doorGlass.castShadow = false;
         box(pivot, 1.42, 0.12, 0.09, mat(0x1f3542, 0.5, 0.4), 0.68, 2.14, 0.02);
         box(pivot, 1.42, 0.12, 0.09, mat(0x1f3542, 0.5, 0.4), 0.68, 0.22, 0.02);
-        collideBox(-5.08, z, 0.48, 0.82);
+        var cc = collideBox(-5.08, z, 0.48, 0.82);
+        if (!lootable) registerDemolishable({ label: "Drinks cooler",
+          building: "Corner Store", x: -5.08, z: z, objects: [g],
+          colliders: [cc], yields: [{ id: "metal", qty: 3 }] });
         if (lootable) {
           addContainer({
             x: -4.05, z: z, name: "Store drinks cooler", markerY: 2.65,
@@ -8397,7 +8861,11 @@
         box(rack, 0.17, 0.24, 0.1, mat(prodCols[(r2 * 3 + i2) % prodCols.length], 0.7),
           -0.2 + i2 * 0.2, 0.45 + r2 * 0.42, 0.24).castShadow = false;
       }
-      collideBox(2.75, -7.5, 0.42, 0.3);
+      var rackC = collideBox(2.75, -7.5, 0.42, 0.3);
+      registerDemolishable({ label: "Candy rack",
+        building: "Corner Store", x: 2.75, z: -7.5, objects: [rack],
+        colliders: [rackC], yields: [{ id: "metal", qty: 1 },
+        { id: "planks", qty: 1 }] });
       /* stacked crates + plant */
       ibox(0.9, 0.9, 0.9, mat(0xb07f4a, 0.9), 5.0, 0.51, -13.9, 0.2, true);
       ibox(0.9, 0.9, 0.9, mat(0xc09a66, 0.9), 5.05, 1.41, -13.85, -0.15);
@@ -8428,7 +8896,10 @@
         rbox(sofa, 1.05, 0.22, 0.85, mat(0x5d80a0, 0.9), dx, 0.78, 0.05, 0.08);
         rbox(sofa, 0.5, 0.5, 0.16, mat(0xf2b544, 0.9), dx * 1.35, 0.95, -0.22, 0.07);
       });
-      collideBox(15.8, -8.6, 0.62, 1.38);
+      var hSofaC = collideBox(15.8, -8.6, 0.62, 1.38);
+      registerDemolishable({ label: "Sofa", building: "the house",
+        x: 15.8, z: -8.6, objects: [sofa], colliders: [hSofaC],
+        yields: [{ id: "planks", qty: 2 }, { id: "cloth", qty: 2 }] });
       ibox(0.55, 0.62, 2.2, woodDark, 12.85, 0.37, -8.6, 0, true);
       var tv = ibox(0.1, 1.15, 1.9, mat(0x22252a, 0.4, 0.4), 12.82, 1.45, -8.6);
       tv.castShadow = false;
@@ -8445,7 +8916,10 @@
       var chair = groupAt(13.35, -6.95, 2.6);
       rbox(chair, 0.95, 0.5, 0.9, mat(0xb07a4a, 0.9), 0, 0.42, 0, 0.09);
       rbox(chair, 0.95, 0.9, 0.24, mat(0xb07a4a, 0.9), 0, 0.92, -0.38, 0.08);
-      collideCircle(13.35, -6.95, 0.58);
+      var chairC = collideCircle(13.35, -6.95, 0.58);
+      registerDemolishable({ label: "Armchair", building: "the house",
+        x: 13.35, z: -6.95, objects: [chair], colliders: [chairC],
+        yields: [{ id: "planks", qty: 1 }, { id: "cloth", qty: 1 }] });
       /* bookshelf on the partition's living-room face */
       var shelf = groupAt(13.6, -10.72, 0);
       box(shelf, 1.7, 2.0, 0.34, woodDark, 0, 1.0, 0);
@@ -8457,7 +8931,10 @@
             -0.62 + i * 0.24, y + 0.23, 0.08).castShadow = false;
         }
       });
-      collideBox(13.6, -10.72, 0.9, 0.3);
+      var shelfC = collideBox(13.6, -10.72, 0.9, 0.3);
+      registerDemolishable({ label: "Bookshelf", building: "the house",
+        x: 13.6, z: -10.72, objects: [shelf], colliders: [shelfC],
+        yields: [{ id: "planks", qty: 3 }] });
       /* picture frames on the west wall */
       [[-7.0, 0x87a94b], [-10.2, 0xf2b544]].forEach(function (p) {
         box(world, 0.07, 0.95, 1.25, woodDark, 12.48, 2.15, p[0]).castShadow = false;
@@ -8481,7 +8958,10 @@
       rbox(bed, 1.75, 0.2, 1.72, mat(0x4a7a8a, 0.95), 0.42, 0.78, 0, 0.06);
       rbox(bed, 0.62, 0.2, 0.95, mat(0xffffff, 0.95), -0.92, 0.85, 0, 0.08);
       box(bed, 0.18, 1.25, 1.85, woodDark, -1.38, 0.68, 0);
-      collideBox(13.95, -13.45, 1.42, 0.96);
+      var hBedC = collideBox(13.95, -13.45, 1.42, 0.96);
+      registerDemolishable({ label: "Bed", building: "the house",
+        x: 13.95, z: -13.45, objects: [bed], colliders: [hBedC],
+        yields: [{ id: "planks", qty: 3 }, { id: "cloth", qty: 1 }] });
       plane(world, 2.4, 1.5, mat(0x7a8a6b, 0.98), 14.6, 0.09, -12.15, -Math.PI / 2).castShadow = false;
       var dresser = groupAt(15.05, -14.12, 0);
       box(dresser, 1.6, 1.02, 0.62, woodMid, 0, 0.57, 0);
@@ -8496,7 +8976,10 @@
       box(drawerPivot, 1.44, 0.36, 0.06, mat(0xbd8f5e, 0.88), 0, 0.2, 0.02);
       ball(drawerPivot, 0.045, mat(0xd9b45c, 0.35, 0.8), 0, 0.2, 0.09).castShadow = false;
       box(dresser, 0.7, 0.08, 0.5, mat(0xe8dfca, 0.9), -0.35, 1.2, 0).castShadow = false;
-      collideBox(15.05, -14.12, 0.86, 0.38);
+      var dresserC = collideBox(15.05, -14.12, 0.86, 0.38);
+      registerDemolishable({ label: "Dresser", building: "the house",
+        x: 15.05, z: -14.12, objects: [dresser], colliders: [dresserC],
+        yields: [{ id: "planks", qty: 3 }] });
       addContainer({
         x: 15.05, z: -13.15, name: "Bedroom dresser", markerY: 1.95,
         lid: drawerPivot, axis: "x", open: 0.85,
@@ -8546,7 +9029,12 @@
         box(world, 0.44, 0.48, 0.44, woodDark, 19.35 + c[0], 0.26, -8.35 + c[1]);
       });
       ball(world, 0.24, mat(0xe4572e, 0.7), 19.35, 0.98, -8.35, 1, 0.6, 1).castShadow = false;
-      collideCircle(19.35, -8.35, 1.05);
+      var dineC = collideCircle(19.35, -8.35, 1.05);
+      registerDemolishable({ label: "Dining table & chairs",
+        building: "the house", x: 19.35, z: -8.35, objects: [],
+        colliders: [dineC], cleanupParent: world,
+        bounds: { minX: 17.9, maxX: 20.8, minZ: -9.8, maxZ: -6.9 },
+        yields: [{ id: "planks", qty: 3 }] });
       /* hallway picture + coat hooks */
       box(world, 1.1, 0.85, 0.07, woodDark, 17.6, 2.2, -14.58).castShadow = false;
       plane(world, 0.92, 0.68, mat(0x87a94b, 0.9), 17.6, 2.2, -14.53).castShadow = false;
@@ -9108,6 +9596,10 @@
   function toggleDoor(d) {
     ensureAudio();
     if (G.dead || !d) return;
+    if (d.shellSegment && d.shellSegment.breached) {
+      toast(d.name + " is breached — repair it from the REINFORCE menu");
+      return;
+    }
     var bb = doorBarricade(d);
     if (bb && bb.layers > 0 && d.target === 0) {
       /* pry one layer off from whichever side you're on */
@@ -9273,6 +9765,7 @@
       interiorLight.intensity += (targetI - interiorLight.intensity) * Math.min(1, dt * 3);
     }
     doors.forEach(function (d) {
+      if (d.shellSegment && d.shellSegment.breached) return;
       if (d.openAmt !== d.target) {
         d.openAmt += Math.max(-dt * 2.8, Math.min(dt * 2.8, d.target - d.openAmt));
         d.pivot.rotation.y = d.openAmt * 1.92;
@@ -9293,6 +9786,8 @@
     if (za === zb) return false;
     var b = za || zb;
     if (za && zb) return true;
+    if (b.door.shellSegment && b.door.shellSegment.breached)
+      return false;
     return b.door.openAmt < 0.55;
   }
 
@@ -10282,6 +10777,8 @@
     }
     if (typeof baseInteractOptions === "function")
       baseInteractOptions(options);
+    if (typeof phase16InteractOptions === "function")
+      phase16InteractOptions(options);
     if (!options.length) return null;
     options.sort(function (a, b2) { return a.dist - b2.dist; });
     return options[0];
@@ -10333,6 +10830,9 @@
       else toggleBaseDoor(it.piece);
     }
     else if (it.kind === "basePiece") openMenu("piece", null, it.piece);
+    else if (it.kind === "shellMenu") openMenu("shell", null, it.seg);
+    else if (it.kind === "demolishMenu") openMenu("demolish", null, it.entry);
+    else if (it.kind === "lotMenu") openMenu("lot", null, it.lot);
     else boardBarricade();
   }
   var axePointerAt = 0;
@@ -11809,6 +12309,11 @@
 
   /* ---------------- minimap ---------------- */
   var minimap = document.getElementById("minimap");
+  /* desktop renders the map at 2x for the bigger default size;
+     phones keep the original resolution (FPS + compact UI) */
+  var MM_SCALE = isPhone ? 1 : 2;
+  minimap.width = 372 * MM_SCALE;
+  minimap.height = 260 * MM_SCALE;
   var mmCtx = minimap.getContext("2d");
   minimap.addEventListener("click", function (e) {
     /* a menu × sits over the minimap: the closing tap's click
@@ -11825,13 +12330,18 @@
   var mmStatic = null;
   function drawMinimap() {
     var g = mmCtx;
-    if (!mmStatic) {
+    if (!mmStatic || mmStaticDirty) {
+      mmStaticDirty = false;
       mmStatic = document.createElement("canvas");
-      mmStatic.width = 372; mmStatic.height = 260;
-      drawMinimapStatic(mmStatic.getContext("2d"));
+      mmStatic.width = 372 * MM_SCALE;
+      mmStatic.height = 260 * MM_SCALE;
+      var sg = mmStatic.getContext("2d");
+      sg.setTransform(MM_SCALE, 0, 0, MM_SCALE, 0, 0);
+      drawMinimapStatic(sg);
     }
+    g.setTransform(MM_SCALE, 0, 0, MM_SCALE, 0, 0);
     g.clearRect(0, 0, 372, 260);
-    g.drawImage(mmStatic, 0, 0);
+    g.drawImage(mmStatic, 0, 0, 372, 260);
     drawMinimapDynamic(g);
   }
   function drawMinimapStatic(g) {
@@ -11868,6 +12378,12 @@
       g.strokeStyle = "rgba(24,30,38,.55)"; g.lineWidth = 1;
       g.strokeRect(mmX(b.cx - b.hw), mmY(b.cz - b.hd),
         (b.hw * 2) * 3, (b.hd * 2) * (260 / 216));
+    });
+    /* Phase 16 vacant lots */
+    VACANT_LOTS.forEach(function (lot) {
+      g.fillStyle = "rgba(201,176,131,.5)";
+      g.fillRect(mmX(lot.minX), mmY(lot.minZ),
+        mmX(lot.maxX) - mmX(lot.minX), mmY(lot.maxZ) - mmY(lot.minZ));
     });
     /* clinic cross + gas pump markers */
     g.fillStyle = "#c33d2a";
@@ -11918,6 +12434,36 @@
         g.strokeStyle = "rgba(24,30,38,.75)"; g.lineWidth = 1.2;
         g.fillRect(mmX(b.x) - 4, mmY(b.z) - 4, 8, 8);
         g.strokeRect(mmX(b.x) - 4, mmY(b.z) - 4, 8, 8);
+      });
+    }
+    /* Phase 16 lots: gold = clear/claimable, orange = claimed,
+       dashed cream = still needs clearing */
+    VACANT_LOTS.forEach(function (lot) {
+      var claimedHere = typeof BASE !== "undefined" && BASE &&
+        BASE.claimed && BASE.lot === lot.id;
+      var cleared = lotStatus(lot).cleared;
+      g.strokeStyle = claimedHere ? "#e4572e"
+        : cleared ? "#ffd166" : "rgba(255,247,234,.75)";
+      g.lineWidth = claimedHere || cleared ? 2 : 1.3;
+      g.setLineDash(claimedHere || cleared ? [] : [4, 3]);
+      g.strokeRect(mmX(lot.minX), mmY(lot.minZ),
+        mmX(lot.maxX) - mmX(lot.minX), mmY(lot.maxZ) - mmY(lot.minZ));
+      g.setLineDash([]);
+      g.fillStyle = claimedHere ? "#ffb59d" : cleared ? "#ffd166"
+        : "rgba(255,247,234,.9)";
+      g.font = "800 8.5px 'Avenir Next',sans-serif";
+      g.textAlign = "center";
+      g.fillText(lot.name.replace(" Vacant Lot", " LOT")
+        .replace(" Meadow Lot", " LOT").toUpperCase(),
+        mmX(lot.x), mmY(lot.z) + 3);
+    });
+    if (typeof BASE !== "undefined" && BASE && BASE.claimed &&
+        BASE.building) {
+      buildings.forEach(function (b) {
+        if (b.name !== BASE.building) return;
+        g.strokeStyle = "#e4572e"; g.lineWidth = 2;
+        g.strokeRect(mmX(b.cx - b.hw) - 1.5, mmY(b.cz - b.hd) - 1.5,
+          b.hw * 6 + 3, b.hd * 2 * (260 / 216) + 3);
       });
     }
     /* Phase 15 base: pieces (tan), flag (orange), bed (blue) */
@@ -17243,7 +17789,7 @@
   var BASE_TIER_NAMES = ["Wood", "Reinforced", "Scrap-armor"];
   var BASE_TIER_HP = [1, 1.8, 3];
   BASE = {
-    claimed: false, x: 0, z: 0, building: null, owner: "local",
+    claimed: false, x: 0, z: 0, building: null, lot: null, owner: "local",
     access: [], bed: null, dogSpot: null, homePoint: null,
     flagGroup: null, rev: 0, snapAt: -99, ownStash: null,
     raidActive: false, raidLeft: 0, raidTotal: 0, lastRaidDay: 0,
@@ -17314,6 +17860,8 @@
   function baseHudText() {
     if (!BASE || !BASE.claimed) return "";
     return "Base " + BASE_PIECES.length + " pieces" +
+      (BASE.lot && lotById(BASE.lot) ? " · " + lotById(BASE.lot).name
+        : BASE.building ? " · " + BASE.building : "") +
       (BASE.raidActive ? " · RAID " + BASE.raidLeft + " left!" : "") +
       (BASE.bed ? " · bed set" : "");
   }
@@ -17650,6 +18198,8 @@
     BASE.claimed = true;
     BASE.x = x; BASE.z = z;
     BASE.building = zone ? zone.name : null;
+    var lot = lotAt(x, z);
+    BASE.lot = lot ? lot.id : null;
     BASE.owner = ownerId || LOCAL_PLAYER_ID;
     if (BASE.access.indexOf(BASE.owner) < 0) BASE.access.push(BASE.owner);
     buildClaimFlag();
@@ -17657,7 +18207,7 @@
   }
   function clearBase(keepStash) {
     BASE_PIECES.slice().forEach(removeBasePiece);
-    BASE.claimed = false; BASE.building = null;
+    BASE.claimed = false; BASE.building = null; BASE.lot = null;
     BASE.bed = null; BASE.dogSpot = null; BASE.homePoint = null;
     BASE.access = []; BASE.raidActive = false; BASE.raidLeft = 0;
     if (!keepStash) BASE.ownStash = null;
@@ -17678,7 +18228,18 @@
         if (type === "roof") {
           if (pc.level === below &&
               ["wall", "window", "door"].indexOf(pc.type) >= 0) return true;
-          if (BASE.building && level === 0) return true;
+          if (level === 1 && pc.level === 1 && sx === gx && sz === gz &&
+              ["wall", "window", "door", "floor"].indexOf(pc.type) >= 0)
+            return true;
+          if (BASE.building && level === 0) {
+            var bb2 = null;
+            buildings.forEach(function (bb) {
+              if (bb.name === BASE.building) bb2 = bb;
+            });
+            if (bb2 && Math.abs(baseCellCenter(gx) - bb2.cx) < bb2.hw + 2.2 &&
+                Math.abs(baseCellCenter(gz) - bb2.cz) < bb2.hd + 2.2)
+              return true;
+          }
         } else if (pc.level === below &&
             ["wall", "window", "door", "floor", "stairs"].indexOf(pc.type) >= 0)
           return true;
@@ -17686,7 +18247,8 @@
           return true;
       }
     }
-    /* upper floor can also hang off the claimed building itself */
+    /* upper floor / walls can also hang off the claimed building
+       itself (second floor over the house, snapped to its grid) */
     if (BASE.building && level === 1) {
       var b = null;
       buildings.forEach(function (bb) { if (bb.name === BASE.building) b = bb; });
@@ -17695,7 +18257,8 @@
     }
     return false;
   }
-  function basePlacement(type, gx, gz, rot, level) {
+  function basePlacement(type, gx, gz, rot, level, opts) {
+    opts = opts || {};
     var cx = baseCellCenter(gx), cz = baseCellCenter(gz);
     var def = basePieceDef(type);
     if (!def) return { ok: false, reason: "unknown piece" };
@@ -17705,12 +18268,19 @@
       if (onRoad(cx, cz)) return { ok: false, reason: "not on the road" };
       if (Math.hypot(cx + 19, cz - 44) < 5.5)
         return { ok: false, reason: "too close to the pond" };
+      var lot = lotAt(cx, cz);
+      if (lot) {
+        var lst = lotStatus(lot);
+        if (!lst.cleared) return { ok: false,
+          reason: lot.name + " isn't clear — " + lotBlockersLabel(lst) };
+      }
       if (isBlocked(cx, cz, 0.55)) return { ok: false,
         reason: "no room for the flag there" };
-      if (Math.hypot(cx - P.x, cz - P.z) < 0.9)
+      if (!opts.skipPlayer && Math.hypot(cx - P.x, cz - P.z) < 0.9)
         return { ok: false, reason: "step back a little" };
       return { ok: true, reason: zoneOf(cx, cz)
-        ? "claim " + zoneOf(cx, cz).name : "claim this homestead" };
+        ? "claim " + zoneOf(cx, cz).name
+        : lot ? "claim " + lot.name : "claim this homestead" };
     }
     if (!BASE.claimed) return { ok: false, reason: "plant a claim flag first" };
     if (BASE_PIECES.length >= BASE_MAX_PIECES)
@@ -17737,18 +18307,50 @@
       samples.push(alongX ? [cx - 0.8, cz] : [cx, cz - 0.8]);
       samples.push(alongX ? [cx + 0.8, cz] : [cx, cz + 0.8]);
     }
+    /* Phase 16 snap: pieces may overlap the CLAIMED house shell /
+       porch (extensions, porch enclosure, interior partitions,
+       second floor) — every other collider still blocks, so
+       furniture must be demolished and neighbours stay solid.
+       Stumps/saplings on a claimed lot don't block a cell. */
+    var ignoreCollider = function (c) {
+      if (BASE.building && c.shellBuilding === BASE.building)
+        return true;
+      if (BASE.lot && c.tree && c.tree.state !== "standing" &&
+          c.tree.state !== "growing" && c.tree.state !== "young" &&
+          lotAt(c.tree.x, c.tree.z) &&
+          lotAt(c.tree.x, c.tree.z).id === BASE.lot) return true;
+      return false;
+    };
     for (var i = 0; i < samples.length; i++) {
       if (isBlocked(samples[i][0], samples[i][1],
-          def.edge ? 0.2 : 0.55, null, bodyY))
-        return { ok: false, reason: "blocked — furniture, a wall, or a vehicle is there" };
+          def.edge ? 0.2 : 0.55, null, bodyY, ignoreCollider))
+        return { ok: false, reason: "blocked — furniture (demolish it), a wall, or a vehicle is there" };
     }
-    if (def.edge || type === "bed" || type === "doghouse" ||
-        type === "homepost") {
+    /* a door/window piece ON the shell would fake an opening the
+       shell collider still seals — use/reinforce the real one */
+    if (BASE.building && (type === "door" || type === "window")) {
+      var shellHit = false;
+      samples.forEach(function (sm) {
+        boxColliders.forEach(function (c) {
+          if (c.shellBuilding !== BASE.building || !c.shellWall) return;
+          if (sm[0] >= c.minX - 0.15 && sm[0] <= c.maxX + 0.15 &&
+              sm[1] >= c.minZ - 0.15 && sm[1] <= c.maxZ + 0.15)
+            shellHit = true;
+        });
+      });
+      if (shellHit) return { ok: false,
+        reason: "that opening already exists — REINFORCE the house " +
+          (type === "door" ? "door" : "window") + " instead" };
+    }
+    if (!opts.skipPlayer && (def.edge || type === "bed" ||
+        type === "doghouse" || type === "homepost")) {
       if (Math.hypot(cx - P.x, cz - P.z) < 0.85 &&
           (P.yLevel || 0) === level)
         return { ok: false, reason: "you're standing there — step back" };
     }
-    return { ok: true, reason: "ready" };
+    return { ok: true, reason: BASE.building &&
+      Math.abs(cx - BASE.x) < 14 && Math.abs(cz - BASE.z) < 14
+      ? "ready — snaps to your house grid" : "ready" };
   }
 
   /* ---------- build mode + ghost ---------- */
@@ -18304,8 +18906,7 @@
         : G.label === "Night" || G.label === "Dusk"
           ? "raids come at night, scaled to base size + day"
           : "next raid tonight if the base stands";
-      return { title: "Home base" +
-          (BASE.building ? " — " + BASE.building : ""), items: [
+      var baseItems = [
         { label: BASE_PIECES.length + " pieces · Builder Lv" + builderLevel(),
           small: raidNote + (BASE.bed ? " · bed set" : " · no bed yet") +
             (BASE.dogSpot ? " · Biscuit's doghouse" : "") +
@@ -18351,7 +18952,46 @@
             closeMenu();
           }
         }
-      ] };
+      ];
+      if (BASE.building) {
+        var segNear = nearestShellSegment(99);
+        if (segNear) baseItems.splice(2, 0, {
+          label: "Reinforce house shell",
+          small: "walls / windows / door — wood → reinforced → scrap, " +
+            "nearest: " + segNear.label + " " +
+            Math.round(segNear.hp) + "/" + shellMaxHp(segNear) + " HP",
+          fn: function () {
+            menuState.confirm = null;
+            openMenu("shell", null, segNear);
+          }
+        });
+        var demNear = nearestDemolishable(99);
+        if (demNear) baseItems.splice(3, 0, {
+          label: "Demolish furniture / partitions",
+          small: "nearest: " + demNear.label + " (" +
+            demolishYieldLabel(demNear) + ") — opens interior space",
+          fn: function () {
+            menuState.confirm = null;
+            openMenu("demolish", null, demNear);
+          }
+        });
+      }
+      if (BASE.lot && lotById(BASE.lot)) {
+        var myLot = lotById(BASE.lot);
+        baseItems.splice(2, 0, {
+          label: myLot.name + " — homestead",
+          small: "cleared lot · build freely inside the claim radius",
+          fn: function () {
+            menuState.confirm = null;
+            openMenu("lot", null, myLot);
+          }
+        });
+      }
+      return { title: "Home base" +
+        (BASE.building ? " — " + BASE.building
+          : BASE.lot && lotById(BASE.lot)
+            ? " — " + lotById(BASE.lot).name : ""),
+        items: baseItems };
     }
     return null;
   }
@@ -18408,8 +19048,14 @@
   /* ---------- raids ---------- */
   function baseRaidSize() {
     var party = COOP && COOP.mode === "host" ? coopPlayerCount() : 1;
+    var shellTiers = 0;
+    if (BASE.building) SHELL_SEGMENTS.forEach(function (seg) {
+      if (seg.building === BASE.building) shellTiers += seg.tier;
+    });
     return Math.max(3, Math.min(12,
       3 + Math.floor(BASE_PIECES.length / 8) +
+      Math.min(2, Math.floor(shellTiers / 12)) +
+      (BASE.lot ? 1 : 0) +
       Math.floor(Math.max(0, G.day - 1) / 2) + (party - 1)));
   }
   function startBaseRaid(early, why) {
@@ -18507,12 +19153,38 @@
     return best;
   }
 
+  function shellZombiePoundTarget(z, tx, tz, chasing) {
+    if (!BASE.claimed || !BASE.building) return null;
+    if (!chasing && !z.raid) return null;
+    var distT = Math.hypot(tx - z.x, tz - z.z);
+    if (distT < 1.6) return null;
+    var targetZone = zoneOf(tx, tz);
+    var targetHome = targetZone && targetZone.name === BASE.building;
+    if (!z.raid && !targetHome) return null;
+    var best = null, bestD = 1.95;
+    SHELL_SEGMENTS.forEach(function (seg) {
+      if (seg.building !== BASE.building || seg.breached) return;
+      if (seg.kind === "window" && seg.ly - seg.h / 2 > 1.25) return;
+      if (seg.kind === "door" && seg.door &&
+          seg.door.openAmt > 0.55) return;
+      var d = Math.hypot(seg.x - z.x, seg.z - z.z);
+      if (d >= bestD) return;
+      var dx = tx - z.x, dz = tz - z.z;
+      var px = seg.x - z.x, pz = seg.z - z.z;
+      var dot = (dx * px + dz * pz) /
+        Math.max(0.001, distT * Math.max(0.001, d));
+      if (dot < 0.2 && !z.raid) return;
+      bestD = d; best = seg;
+    });
+    return best;
+  }
+
   /* ---------- serialize / restore / co-op snapshot ---------- */
   function serializeBase() {
     if (!BASE.claimed) return null;
     return {
       x: Math.round(BASE.x * 10) / 10, z: Math.round(BASE.z * 10) / 10,
-      building: BASE.building, owner: BASE.owner,
+      building: BASE.building, lot: BASE.lot, owner: BASE.owner,
       access: BASE.access.slice(),
       lastRaidDay: BASE.lastRaidDay,
       pieces: BASE_PIECES.map(function (pc) {
@@ -18540,6 +19212,8 @@
     BASE.claimed = true;
     BASE.x = x; BASE.z = z;
     BASE.building = typeof data.building === "string" ? data.building : null;
+    BASE.lot = typeof data.lot === "string" && lotById(data.lot)
+      ? data.lot : (lotAt(x, z) ? lotAt(x, z).id : null);
     BASE.owner = typeof data.owner === "string" ? data.owner : "local";
     BASE.access = Array.isArray(data.access)
       ? data.access.filter(function (a) { return typeof a === "string"; })
@@ -18588,6 +19262,8 @@
       BASE.claimed = true;
       BASE.x = x; BASE.z = z;
       BASE.building = typeof data.building === "string" ? data.building : null;
+      BASE.lot = typeof data.lot === "string" && lotById(data.lot)
+        ? data.lot : (lotAt(x, z) ? lotAt(x, z).id : null);
       BASE.owner = typeof data.owner === "string" ? data.owner : "local";
       BASE.access = Array.isArray(data.access)
         ? data.access.filter(function (a) { return typeof a === "string"; })
@@ -18661,8 +19337,11 @@
     if (msg.act === "claim") {
       var cx = coopClamp(msg.x, BOUNDS.minX, BOUNDS.maxX, 0);
       var cz = coopClamp(msg.z, BOUNDS.minZ, BOUNDS.maxZ, 0);
+      var claimLotObj = lotAt(cx, cz);
       if (BASE.claimed || coopGuestDist(g, cx, cz) > 14 ||
-          onRoad(cx, cz)) { ack(false); return; }
+          onRoad(cx, cz) ||
+          (claimLotObj && !lotStatus(claimLotObj).cleared) ||
+          isBlocked(cx, cz, 0.55)) { ack(false); return; }
       claimBaseAt(cx, cz, id);
       toast(g.name + " claimed a home base for the party");
       coopBroadcast({ t: "toast", msg: g.name + " claimed a home base" });
@@ -18676,10 +19355,8 @@
       var level = Math.floor(coopClamp(msg.level, 0, 1, 0));
       if (!BASE_PIECE_DEFS[type] || type === "claim" || !BASE.claimed ||
           coopGuestDist(g, baseCellCenter(gx), baseCellCenter(gz)) > 16 ||
-          BASE_PIECES.length >= BASE_MAX_PIECES ||
-          !baseInsideRadius(baseCellCenter(gx), baseCellCenter(gz)) ||
-          onRoad(baseCellCenter(gx), baseCellCenter(gz)) ||
-          basePieceAt(gx, gz, level, baseSlotFor(type, rot))) {
+          !basePlacement(type, gx, gz, rot, level,
+            { skipPlayer: true }).ok) {
         ack(false); return;
       }
       if (type === "bed" || type === "doghouse" || type === "homepost")
@@ -18691,6 +19368,33 @@
       pc.access = [id];
       toast(g.name + " built a " + basePieceDef(type).name.toLowerCase());
       baseTouch(); saveGame(); ack(true); return;
+    }
+    if (msg.act === "shellUpgrade" || msg.act === "shellRepair") {
+      var seg = shellSegmentById(msg.seg);
+      if (!seg || !BASE.claimed || BASE.building !== seg.building ||
+          coopGuestDist(g, seg.x, seg.z) > 16) { ack(false); return; }
+      if (msg.act === "shellUpgrade") {
+        if (seg.tier >= 2) { ack(false); return; }
+        applyShellUpgrade(seg);
+        toast(g.name + " reinforced the " + seg.label.toLowerCase());
+      } else {
+        applyShellRepair(seg,
+          coopClamp(msg.amt, 1, 600, shellRepairAmt(seg)));
+        toast(g.name + " repaired the " + seg.label.toLowerCase());
+      }
+      worldTouch(); saveGame(); ack(true); return;
+    }
+    if (msg.act === "demolish") {
+      var entry = demolishableById(msg.id);
+      if (!entry || entry.demolished ||
+          coopGuestDist(g, entry.x, entry.z) > 16 ||
+          demolishBlocker(entry) ||
+          (!entry.lot && (!BASE.claimed ||
+            BASE.building !== entry.building))) { ack(false); return; }
+      applyDemolish(entry);
+      toast(g.name + " demolished " + entry.label.toLowerCase());
+      worldTouch(); saveGame();
+      ack(true, { refund: entry.yields }); return;
     }
     var piece = basePieceByUid(msg.uid);
     if (msg.act === "sleep") {
@@ -18765,6 +19469,23 @@
     ack(false);
   }
   function guestBaseAck(msg) {
+    if (msg.act === "demolish") {
+      if (msg.ok && Array.isArray(msg.refund)) {
+        var dNotes = [];
+        msg.refund.forEach(function (r) {
+          if (!ITEMS[r.id]) return;
+          var gain = addItemOrDrop(r.id,
+            Math.floor(coopClamp(r.qty, 0, 20, 0)));
+          dNotes.push("+" + r.qty + " " +
+            itemDef(r.id).name.toLowerCase() +
+            (gain.note ? " (dropped)" : ""));
+        });
+        addXP("builder", 8);
+        toast("Demolished — salvaged " + dNotes.join(" · "));
+        updateHUD();
+      } else if (!msg.ok) toast("Couldn't demolish that");
+      return;
+    }
     if (msg.act === "dismantle") {
       if (msg.ok && Array.isArray(msg.refund)) {
         var notes = [];
@@ -18781,7 +19502,8 @@
       return;
     }
     if (!msg.ok && (msg.act === "build" || msg.act === "claim" ||
-        msg.act === "upgrade")) {
+        msg.act === "upgrade" || msg.act === "shellUpgrade" ||
+        msg.act === "shellRepair")) {
       /* host refused: the snapshot will remove the optimistic piece;
          refund the materials paid locally */
       toast("The host couldn't place that — materials refunded");
@@ -18879,14 +19601,16 @@
       if (BASE.claimed && G.label !== BASE.labelSeen) {
         var prev = BASE.labelSeen;
         BASE.labelSeen = G.label;
-        if (G.label === "Dusk" && BASE_PIECES.length &&
+        if (G.label === "Dusk" &&
+            (BASE_PIECES.length || BASE.building || BASE.lot) &&
             BASE.lastRaidDay !== G.day && BASE.raidWarnedDay !== G.day) {
           BASE.raidWarnedDay = G.day;
           toast("Dusk at home — a raid of about " + baseRaidSize() +
             " will come tonight. Barricade, repair, load up.");
         }
         if (G.label === "Night" && prev !== "Night" && prev !== "" &&
-            BASE_PIECES.length && BASE.lastRaidDay !== G.day)
+            (BASE_PIECES.length || BASE.building || BASE.lot) &&
+            BASE.lastRaidDay !== G.day)
           startBaseRaid(false);
         if (G.label === "Dawn" && BASE.raidActive) {
           BASE.raidActive = false; BASE.raidLeft = 0;
@@ -18917,6 +19641,681 @@
   }
   /* restore a saved base (old saves simply have none) */
   if (savedBase) restoreBase(savedBase, false);
+
+  /* ================================================================
+     DEAD TOWN — Phase 16: house snap / reinforce / demolish + lots
+     Claimed houses accept grid pieces snapped onto their shell
+     (extensions, porch enclosure, interior partitions, second
+     floor), their existing walls/windows/door reinforce through
+     the same tiers as base pieces, and interior furniture /
+     partitions demolish for materials. Three vacant lots clear
+     (trees, debris, ruins, vehicles) into claimable homesteads.
+     ================================================================ */
+  function applyMinimapSize(idx) {
+    minimapSizeIdx = Math.max(0, Math.min(MINIMAP_SIZES.length - 1,
+      Math.floor(Number(idx)) || 0));
+    document.documentElement.style.setProperty("--minimap-w",
+      MINIMAP_SIZES[minimapSizeIdx].px + "px");
+    var btn = document.getElementById("minimapBtn");
+    if (btn) btn.innerHTML = "Minimap size: " +
+      MINIMAP_SIZES[minimapSizeIdx].name +
+      "<small>desktop map size — phones keep the compact map</small>";
+  }
+  function lotAt(x, z) {
+    for (var i = 0; i < VACANT_LOTS.length; i++) {
+      var lot = VACANT_LOTS[i];
+      if (x >= lot.minX && x <= lot.maxX && z >= lot.minZ && z <= lot.maxZ)
+        return lot;
+    }
+    return null;
+  }
+  function lotById(id) {
+    for (var i = 0; i < VACANT_LOTS.length; i++)
+      if (VACANT_LOTS[i].id === id) return VACANT_LOTS[i];
+    return null;
+  }
+  function lotStatus(lot) {
+    var st = { trees: 0, vehicles: 0, clearables: 0, cleared: false };
+    trees.forEach(function (t) {
+      if ((t.state === "standing" || t.state === "growing" ||
+           t.state === "young") &&
+          t.x >= lot.minX && t.x <= lot.maxX &&
+          t.z >= lot.minZ && t.z <= lot.maxZ) st.trees++;
+    });
+    cars.forEach(function (c) {
+      if (c.x >= lot.minX && c.x <= lot.maxX &&
+          c.z >= lot.minZ && c.z <= lot.maxZ) st.vehicles++;
+    });
+    DEMOLISHABLES.forEach(function (d) {
+      if (d.lot === lot.id && !d.demolished) st.clearables++;
+    });
+    st.cleared = st.trees === 0 && st.vehicles === 0 &&
+      st.clearables === 0;
+    return st;
+  }
+  function lotBlockersLabel(st) {
+    var parts = [];
+    if (st.trees) parts.push(st.trees + " tree" + (st.trees > 1 ? "s" : ""));
+    if (st.clearables) parts.push(st.clearables + " debris/ruin" +
+      (st.clearables > 1 ? "s" : ""));
+    if (st.vehicles) parts.push(st.vehicles + " vehicle" +
+      (st.vehicles > 1 ? "s" : ""));
+    return parts.join(" · ") || "clear";
+  }
+  function buildVacantLots() {
+    var dirt = mat(0x8a7a5c, 0.98), gravel = mat(0x9a948a, 0.98);
+    var postMat = mat(0x7a5636, 0.92), ropeMat = mat(0xc9b083, 0.95);
+    var rubble = mat(0x8d8578, 0.98), brick = mat(0x9a5a44, 0.95);
+    var scrap = mat(0x6e7278, 0.55, 0.6), rust = mat(0x9a5a34, 0.85, 0.25);
+    VACANT_LOTS.forEach(function (lot, li) {
+      var w = lot.maxX - lot.minX, d = lot.maxZ - lot.minZ;
+      var pad = box(world, w, 0.04, d, li % 2 ? gravel : dirt,
+        lot.x, 0.02, lot.z);
+      pad.castShadow = false; pad.receiveShadow = true;
+      /* boundary posts + rope (visual only, never blocks building) */
+      var corners = [[lot.minX, lot.minZ], [lot.maxX, lot.minZ],
+                     [lot.maxX, lot.maxZ], [lot.minX, lot.maxZ]];
+      corners.forEach(function (c) {
+        cyl(world, 0.07, 0.09, 1.05, postMat, c[0], 0.52, c[1], 8);
+        ball(world, 0.09, mat(0xf2b544, 0.7), c[0], 1.08, c[1]);
+      });
+      [[lot.x, lot.minZ, w, 0], [lot.x, lot.maxZ, w, 0],
+       [lot.minX, lot.z, d, 1], [lot.maxX, lot.z, d, 1]].forEach(function (e) {
+        var rope = box(world, e[3] ? 0.05 : e[2], 0.05,
+          e[3] ? e[2] : 0.05, ropeMat, e[0], 0.92, e[1]);
+        rope.castShadow = false;
+      });
+      /* sign on the street (north) edge */
+      var sg = new THREE.Group();
+      sg.position.set(lot.x, 0, lot.minZ + 0.7);
+      world.add(sg);
+      cyl(sg, 0.07, 0.09, 2.3, postMat, -1.5, 1.15, 0, 8);
+      cyl(sg, 0.07, 0.09, 2.3, postMat, 1.5, 1.15, 0, 8);
+      box(sg, 3.7, 1.15, 0.12, mat(0x4a3a2c, 0.92), 0, 1.85, 0);
+      var tex = signTex([lot.name.toUpperCase(),
+        "CLEAR IT · CLAIM IT · BUILD"],
+        "#4a3a2c", "#f2ecd8", "#f2b544", 1024, 300);
+      var signMat = new THREE.MeshStandardMaterial({
+        map: tex, roughness: 0.85 });
+      plane(sg, 3.55, 1.02, signMat, 0, 1.85, -0.08, 0, Math.PI)
+        .castShadow = false;
+      plane(sg, 3.55, 1.02, signMat, 0, 1.85, 0.08).castShadow = false;
+      var signC = collideBox(lot.x, lot.minZ + 0.7, 1.9, 0.22);
+      signC.lotSign = lot.id;
+      lot.signX = lot.x; lot.signZ = lot.minZ + 0.7;
+      /* clearable debris / ruin / scrap */
+      function clearable(label, dx, dz, build, hw, hd, yields) {
+        var g = new THREE.Group();
+        g.position.set(lot.x + dx, 0, lot.z + dz);
+        world.add(g);
+        build(g);
+        var c = collideBox(lot.x + dx, lot.z + dz, hw, hd);
+        registerDemolishable({
+          id: "lot:" + lot.id + ":" + worldSlug(label),
+          label: label, lot: lot.id,
+          x: lot.x + dx, z: lot.z + dz,
+          objects: [g], colliders: [c], yields: yields
+        });
+      }
+      clearable("Debris pile", -6, -3, function (g) {
+        rbox(g, 2.6, 0.8, 1.9, rubble, 0, 0.4, 0, 0.18);
+        rbox(g, 1.7, 0.65, 1.3, brick, 0.4, 0.95, 0.1, 0.14);
+        var plank = box(g, 2.4, 0.12, 0.4, postMat, -0.3, 1.25, 0);
+        plank.rotation.z = 0.28;
+        ball(g, 0.42, rubble, -1.1, 0.35, 0.7, 1, 0.7, 1);
+        ball(g, 0.34, brick, 1.15, 0.3, -0.65, 1, 0.7, 1);
+      }, 1.45, 1.1, [{ id: "planks", qty: 4 }, { id: "logs", qty: 1 }]);
+      clearable("Ruined wall", 5.6, -2.6, function (g) {
+        box(g, 3.4, 1.5, 0.42, brick, -0.5, 0.75, 0);
+        box(g, 1.5, 2.3, 0.42, brick, -1.45, 1.15, 0);
+        box(g, 1.1, 0.9, 0.42, brick, 1.65, 0.45, 0);
+        var beam = box(g, 3.2, 0.18, 0.3, postMat, 0.2, 1.72, 0.25);
+        beam.rotation.z = -0.16;
+        rbox(g, 1.6, 0.5, 1.1, rubble, 0.7, 0.25, 0.85, 0.14);
+      }, 2.0, 0.75, [{ id: "planks", qty: 3 }, { id: "metal", qty: 2 }]);
+      clearable("Scrap heap", 0.5, 4.6, function (g) {
+        rbox(g, 2.2, 0.75, 1.6, scrap, 0, 0.38, 0, 0.16);
+        var sheet = box(g, 1.9, 0.09, 1.25, rust, 0.15, 0.92, 0);
+        sheet.rotation.z = 0.18; sheet.rotation.y = 0.3;
+        cyl(g, 0.34, 0.34, 0.9, rust, -1.05, 0.45, 0.55, 12);
+        cyl(g, 0.3, 0.3, 0.75, scrap, 1.05, 0.38, -0.5, 12);
+        box(g, 1.4, 0.14, 0.3, scrap, -0.2, 1.15, -0.2);
+      }, 1.35, 1.0, [{ id: "metal", qty: 5 }]);
+      /* trees to fell (appended after existing trees so saved
+         tree indices never shift) */
+      [[-7.5, 4.2], [7.6, 4.6], [-2.5, -5.2]].forEach(function (off, ti) {
+        tree(lot.x + off[0], lot.z + off[1], 1.02 + ti * 0.08, li + ti);
+      });
+      /* a vehicle squatting on the lot: drive it off or dismantle */
+      var types = ["pickup", "wagon", "hatch"];
+      var colors = [0x8a5a34, 0x5d6b7a, 0x7a4a5d];
+      var car = buildCar(lot.x + 2.2, lot.z + 0.8, 0.45 + li * 0.3,
+        colors[li], types[li], LOT_VEHICLE_NAMES[li], 18 + li * 9,
+        [{ id: "bandages", qty: 1 }]);
+      rollVehicleLock(car);
+      car.hp = Math.round(car.maxHp * 0.62);
+      applyVehicleDamageVisual(car);
+    });
+  }
+
+  /* ---------- shell reinforce / repair / damage ---------- */
+  function shellUpgradeCosts(seg) {
+    return seg.tier === 0 ? [{ id: "metal", qty: 4 }]
+      : seg.tier === 1 ? [{ id: "metal", qty: 6 }, { id: "springs", qty: 1 }]
+      : null;
+  }
+  function shellRepairCosts(seg) {
+    return seg.tier === 0 ? [{ id: "planks", qty: 2 }]
+      : [{ id: "metal", qty: 2 }];
+  }
+  function shellRepairAmt(seg) {
+    return Math.round(shellMaxHp(seg) * 0.45 *
+      (1 + (builderLevel() - 1) * 0.1));
+  }
+  function applyShellUpgrade(seg) {
+    if (seg.tier >= 2) return false;
+    var frac = seg.hp / Math.max(1, shellMaxHp(seg));
+    seg.tier++;
+    seg.hp = Math.max(1, Math.round(shellMaxHp(seg) *
+      Math.max(frac, 0.85)));
+    if (seg.breached && seg.hp > 0) setShellBreached(seg, false);
+    else refreshShellSegmentVisual(seg);
+    return true;
+  }
+  function applyShellRepair(seg, amt) {
+    seg.hp = Math.min(shellMaxHp(seg), seg.hp + amt);
+    if (seg.breached && seg.hp > 0) setShellBreached(seg, false);
+    else refreshShellSegmentVisual(seg);
+  }
+  function upgradeShellSegment(seg) {
+    ensureAudio();
+    if (!seg || G.dead || drivingCar) return false;
+    var costs = shellUpgradeCosts(seg);
+    if (!costs) { toast("Already scrap-armor — top tier"); return false; }
+    if (!canCraftCost(costs)) {
+      toast("Reinforce to " + BASE_TIER_NAMES[seg.tier + 1] + " needs " +
+        baseCostLabel(costs) + " — have " + baseHaveLabel(costs));
+      return false;
+    }
+    var paid = payCraftCost(costs);
+    if (COOP && COOP.mode === "guest")
+      BUILD_MODE.lastPaid = { act: "shellUpgrade", costs: costs };
+    applyShellUpgrade(seg);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "base", act: "shellUpgrade", seg: seg.id });
+    spawnChips(seg.x, 1.3, seg.z, 10);
+    tone(320, 520, 0.14, "square", 0.07);
+    addXP("builder", 14);
+    toast(seg.label + " reinforced to " + BASE_TIER_NAMES[seg.tier] +
+      " (" + Math.round(seg.hp) + "/" + shellMaxHp(seg) + " HP)" +
+      storagePaidNote(paid));
+    worldTouch(); updateHUD(); saveGame(); renderMenu(true);
+    return true;
+  }
+  function repairShellSegment(seg) {
+    ensureAudio();
+    if (!seg || G.dead || drivingCar) return false;
+    if (!seg.breached && seg.hp >= shellMaxHp(seg)) {
+      toast("No damage to repair"); return false;
+    }
+    var costs = shellRepairCosts(seg);
+    if (!canCraftCost(costs)) {
+      toast("Repair needs " + baseCostLabel(costs) + " — have " +
+        baseHaveLabel(costs));
+      return false;
+    }
+    var paid = payCraftCost(costs);
+    if (COOP && COOP.mode === "guest")
+      BUILD_MODE.lastPaid = { act: "shellRepair", costs: costs };
+    var amt = shellRepairAmt(seg);
+    applyShellRepair(seg, amt);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "base", act: "shellRepair", seg: seg.id, amt: amt });
+    spawnChips(seg.x, 1.1, seg.z, 8);
+    tone(190, 120, 0.09, "square", 0.1);
+    addXP("builder", 6);
+    toast(seg.label + " repaired +" + amt + " HP (" +
+      Math.round(seg.hp) + "/" + shellMaxHp(seg) + ")" +
+      storagePaidNote(paid));
+    worldTouch(); updateHUD(); saveGame(); renderMenu(true);
+    return true;
+  }
+  function damageShellSegment(seg, dmg, byZombie) {
+    if (!seg || seg.breached) return false;
+    seg.hp -= dmg;
+    spawnChips(seg.x, 1.25, seg.z, 4);
+    if (seg.hp <= 0) {
+      seg.hp = 0;
+      setShellBreached(seg, true);
+      /* original-house barricade on that opening is gone with it */
+      if (seg.building === "the house" &&
+          (seg.kind === "door" || seg.kind === "window")) {
+        barricades.forEach(function (bb) {
+          var match = seg.kind === "door"
+            ? bb.name === "Front door"
+            : Math.hypot(bb.x - seg.x, bb.z - seg.z) < 2.2;
+          if (match && bb.layers > 0) {
+            bb.layers = 0;
+            bb.layerGroups.forEach(function (lg) { lg.visible = false; });
+          }
+        });
+      }
+      tone(240, 60, 0.35, "square", 0.12);
+      spawnChips(seg.x, 1.0, seg.z, 14);
+      toast("Your " + seg.label.toLowerCase() + " was breached! " +
+        "Repair it from the REINFORCE menu.");
+      if (COOP && COOP.mode === "host")
+        coopBroadcast({ t: "toast",
+          msg: "The base " + seg.label.toLowerCase() + " was breached!" });
+      worldTouch(); saveGame();
+      return true;
+    }
+    WORLD_STATE.rev++;
+    return false;
+  }
+  function nearestShellSegment(maxD) {
+    if (!BASE.claimed || !BASE.building) return null;
+    var best = null, bestD = maxD || 3.6;
+    SHELL_SEGMENTS.forEach(function (seg) {
+      if (seg.building !== BASE.building) return;
+      var d = Math.hypot(seg.x - P.x, seg.z - P.z);
+      if (d < bestD) { bestD = d; best = seg; }
+    });
+    return best;
+  }
+  function shellMenuDef(seg) {
+    if (!seg) return null;
+    var items = [{
+      label: seg.label + " — " + BASE_TIER_NAMES[seg.tier] +
+        (seg.breached ? " · BREACHED" : ""),
+      small: Math.round(seg.hp) + "/" + shellMaxHp(seg) + " HP · " +
+        seg.building + " shell · Builder Lv" + builderLevel(),
+      disabled: true, fn: function () {}
+    }];
+    var up = shellUpgradeCosts(seg);
+    if (up) items.push({
+      label: "Reinforce to " + BASE_TIER_NAMES[seg.tier + 1],
+      small: baseCostLabel(up) + " · have " + baseHaveLabel(up) +
+        " · HP " + shellMaxHp(seg) + " → " +
+        Math.round(SHELL_BASE_HP[seg.kind] *
+          SHELL_TIER_MULT[seg.tier + 1]) +
+        (seg.kind === "window" ? " · bars go on" :
+         seg.kind === "door" ? " · straps + plates" :
+         " · bands + plates"),
+      disabled: !canCraftCost(up),
+      fn: function () { menuState.confirm = null; upgradeShellSegment(seg); }
+    });
+    if (seg.breached || seg.hp < shellMaxHp(seg)) {
+      var rep = shellRepairCosts(seg);
+      items.push({
+        label: (seg.breached ? "Close the breach +" : "Repair +") +
+          shellRepairAmt(seg) + " HP",
+        small: baseCostLabel(rep) + " · have " + baseHaveLabel(rep),
+        disabled: !canCraftCost(rep),
+        fn: function () { menuState.confirm = null; repairShellSegment(seg); }
+      });
+    }
+    var others = SHELL_SEGMENTS.filter(function (s2) {
+      return s2.building === seg.building && s2 !== seg;
+    }).sort(function (a, b2) {
+      return Math.hypot(a.x - P.x, a.z - P.z) -
+        Math.hypot(b2.x - P.x, b2.z - P.z);
+    }).slice(0, 5);
+    others.forEach(function (s2) {
+      items.push({
+        label: s2.label + " — " + BASE_TIER_NAMES[s2.tier] +
+          (s2.breached ? " · BREACHED" : ""),
+        small: Math.round(s2.hp) + "/" + shellMaxHp(s2) + " HP · " +
+          Math.round(Math.hypot(s2.x - P.x, s2.z - P.z)) + " away",
+        fn: function () {
+          menuState.confirm = null;
+          openMenu("shell", null, s2);
+        }
+      });
+    });
+    return { title: "Reinforce — " + seg.building, items: items };
+  }
+
+  /* ---------- demolish furniture / partitions / lot clearables ---------- */
+  function demolishableById(id) {
+    for (var i = 0; i < DEMOLISHABLES.length; i++)
+      if (DEMOLISHABLES[i].id === id) return DEMOLISHABLES[i];
+    return null;
+  }
+  function demolishBlocker(entry) {
+    var found = null;
+    containers.forEach(function (c) {
+      if (found || c.searched) return;
+      var inBounds = entry.bounds &&
+        c.x >= entry.bounds.minX - 0.8 && c.x <= entry.bounds.maxX + 0.8 &&
+        c.z >= entry.bounds.minZ - 0.8 && c.z <= entry.bounds.maxZ + 0.8;
+      if (inBounds || Math.hypot(c.x - entry.x, c.z - entry.z) < 1.7)
+        found = c;
+    });
+    return found ? "search the " + found.name.toLowerCase() + " first" : null;
+  }
+  function nearestDemolishable(maxD) {
+    var best = null, bestD = maxD || 3.4;
+    DEMOLISHABLES.forEach(function (d) {
+      if (d.demolished) return;
+      var inScope = (d.lot && lotById(d.lot) &&
+          Math.hypot(lotById(d.lot).x - P.x,
+            lotById(d.lot).z - P.z) < 18) ||
+        (BASE.claimed && BASE.building && d.building === BASE.building);
+      if (!inScope) return;
+      var dist = Math.hypot(d.x - P.x, d.z - P.z);
+      if (dist < bestD) { bestD = dist; best = d; }
+    });
+    return best;
+  }
+  function applyDemolish(entry) {
+    if (!entry || entry.demolished) return false;
+    entry.demolished = true;
+    entry.objects.forEach(function (o) {
+      if (o && o.parent) o.parent.remove(o);
+    });
+    entry.colliders.forEach(function (c) {
+      var bi = boxColliders.indexOf(c);
+      if (bi >= 0) boxColliders.splice(bi, 1);
+      var ci = circleColliders.indexOf(c);
+      if (ci >= 0) circleColliders.splice(ci, 1);
+    });
+    if (entry.cleanupParent && entry.bounds) {
+      var protectedSet = [];
+      buildings.forEach(function (b) {
+        b.fadeMeshes.forEach(function (f) { protectedSet.push(f.mesh); });
+      });
+      containers.forEach(function (c) { if (c.marker) protectedSet.push(c.marker); });
+      storageBoxes.forEach(function (b) { if (b.group) protectedSet.push(b.group); });
+      campfires.forEach(function (f) { if (f.group) protectedSet.push(f.group); });
+      DRYING_RACKS.forEach(function (r) { if (r.group) protectedSet.push(r.group); });
+      SNARES.forEach(function (sn) { if (sn.group) protectedSet.push(sn.group); });
+      cars.forEach(function (c) { protectedSet.push(c.group); });
+      BASE_PIECES.forEach(function (pc) { if (pc.group) protectedSet.push(pc.group); });
+      if (BASE.flagGroup) protectedSet.push(BASE.flagGroup);
+      if (workbench.group) protectedSet.push(workbench.group);
+      DEMOLISHABLES.forEach(function (d) {
+        if (d !== entry) d.objects.forEach(function (o) {
+          protectedSet.push(o);
+        });
+      });
+      var parent = entry.cleanupParent;
+      var px = parent === world ? 0 : parent.position.x;
+      var pz = parent === world ? 0 : parent.position.z;
+      parent.children.slice().forEach(function (child) {
+        if (protectedSet.indexOf(child) >= 0) return;
+        if (child.userData && child.userData.shellOverlay) return;
+        if (entry.objects.indexOf(child) >= 0) return;
+        var wx = px + child.position.x, wz = pz + child.position.z;
+        if (wx < entry.bounds.minX || wx > entry.bounds.maxX ||
+            wz < entry.bounds.minZ || wz > entry.bounds.maxZ) return;
+        if (child.position.y > 2.9) return;
+        var hasProtected = false;
+        child.traverse(function (o) {
+          if (protectedSet.indexOf(o) >= 0) hasProtected = true;
+        });
+        if (hasProtected) return;
+        parent.remove(child);
+      });
+    }
+    if (entry.onDemolish) entry.onDemolish();
+    return true;
+  }
+  function demolishYieldLabel(entry) {
+    return entry.yields.map(function (y) {
+      return "+" + y.qty + " " + itemDef(y.id).name.toLowerCase();
+    }).join(" · ");
+  }
+  function grantDemolishYield(entry) {
+    var notes = [];
+    entry.yields.forEach(function (y) {
+      var gain = addItemOrDrop(y.id, y.qty);
+      notes.push("+" + y.qty + " " + itemDef(y.id).name.toLowerCase() +
+        (gain.note ? " (dropped — bag full)" : ""));
+    });
+    return notes.join(" · ");
+  }
+  function demolishEntry(entry) {
+    ensureAudio();
+    if (!entry || entry.demolished || G.dead || drivingCar) return false;
+    var blocker = demolishBlocker(entry);
+    if (blocker) { toast("Can't demolish yet — " + blocker); return false; }
+    if (COOP && COOP.mode === "guest") {
+      coopSend({ t: "base", act: "demolish", id: entry.id });
+      toast("Demolishing " + entry.label.toLowerCase() + "…");
+      closeMenu();
+      return true;
+    }
+    applyDemolish(entry);
+    var got = grantDemolishYield(entry);
+    spawnChips(entry.x, 0.9, entry.z, 12);
+    tone(320, 180, 0.16, "square", 0.09);
+    tone(180, 90, 0.2, "square", 0.08, 0.1);
+    addXP("builder", entry.lot ? 12 : 8);
+    var lotNote = "";
+    if (entry.lot) {
+      var lot = lotById(entry.lot);
+      var st = lotStatus(lot);
+      lotNote = st.cleared
+        ? " — " + lot.name + " is CLEAR and claimable!"
+        : " — lot still needs: " + lotBlockersLabel(st);
+      mmStaticDirty = true;
+    }
+    toast(entry.label + " demolished — " + got + lotNote);
+    closeMenu();
+    worldTouch(); updateHUD(); saveGame();
+    return true;
+  }
+  function demolishMenuDef(entry) {
+    if (!entry) return null;
+    var blocker = demolishBlocker(entry);
+    return { title: "Demolish — " + entry.label, items: [
+      { label: entry.label + (entry.lot
+          ? " · " + lotById(entry.lot).name
+          : " · " + entry.building),
+        small: blocker ? "can't yet — " + blocker
+          : "opens the space · salvage " + demolishYieldLabel(entry) +
+            " · overflow drops at your feet",
+        disabled: true, fn: function () {} },
+      { label: menuState.confirm === "demolishOut"
+          ? "Tap again to demolish" : "Demolish " + entry.label.toLowerCase(),
+        small: blocker || ("salvage " + demolishYieldLabel(entry) +
+          " · Builder XP"),
+        disabled: !!blocker,
+        cls: "danger" + (menuState.confirm === "demolishOut" ? " confirm" : ""),
+        fn: function () {
+          if (menuState.confirm === "demolishOut") demolishEntry(entry);
+          else armConfirm("demolishOut");
+        } }
+    ] };
+  }
+
+  /* ---------- vacant lot menu + claim ---------- */
+  function lotMenuDef(lot) {
+    if (!lot) return null;
+    var st = lotStatus(lot);
+    var claimedHere = BASE.claimed && BASE.lot === lot.id;
+    var items = [{
+      label: lot.name + (claimedHere ? " — your homestead" :
+        st.cleared ? " — CLEAR" : " — not cleared"),
+      small: claimedHere
+        ? BASE_PIECES.length + " pieces · build inside the claim radius"
+        : st.cleared
+          ? "open building space — plant a claim flag (4 planks + 2 cloth)"
+          : "still to clear: " + lotBlockersLabel(st) +
+            " · chop trees, demolish debris/ruins, move or dismantle vehicles",
+      disabled: true, fn: function () {}
+    }];
+    if (!BASE.claimed && st.cleared) {
+      var costs = baseCosts("claim");
+      items.push({
+        label: "Plant claim flag here",
+        small: baseCostLabel(costs) + " · have " + baseHaveLabel(costs),
+        disabled: !canCraftCost(costs),
+        fn: function () { menuState.confirm = null; claimLot(lot); }
+      });
+    }
+    if (!st.cleared) items.push({
+      label: "How to clear it",
+      small: "axe the trees · DEMOLISH prompt on debris/ruins/scrap · " +
+        "drive the vehicle off the lot or dismantle it (steering wheel)",
+      disabled: true, fn: function () {}
+    });
+    return { title: lot.name, items: items };
+  }
+  function claimLot(lot) {
+    ensureAudio();
+    if (!lot || G.dead || drivingCar) return false;
+    if (BASE.claimed) {
+      toast("Already claimed — abandon it at the flag first");
+      return false;
+    }
+    var st = lotStatus(lot);
+    if (!st.cleared) {
+      toast(lot.name + " isn't clear — " + lotBlockersLabel(st));
+      return false;
+    }
+    var costs = baseCosts("claim");
+    if (!canCraftCost(costs)) {
+      toast("Claim flag needs " + baseCostLabel(costs) + " — have " +
+        baseHaveLabel(costs));
+      return false;
+    }
+    var paid = payCraftCost(costs);
+    if (COOP && COOP.mode === "guest")
+      BUILD_MODE.lastPaid = { act: "claim", costs: costs };
+    claimBaseAt(lot.x, lot.z, LOCAL_PLAYER_ID);
+    if (COOP && COOP.mode === "guest")
+      coopSend({ t: "base", act: "claim", x: lot.x, z: lot.z });
+    spawnChips(lot.x, 1.2, lot.z, 10);
+    tone(520, 780, 0.16, "sine", 0.08);
+    addXP("builder", basePieceDef("claim").xp);
+    toast(lot.name + " claimed! Open ground — build walls, a door " +
+      "and a bed. Raids come at night." + storagePaidNote(paid));
+    closeMenu();
+    mmStaticDirty = true;
+    updateHUD(); saveGame();
+    return true;
+  }
+
+  /* ---------- world state serialize / restore / co-op ---------- */
+  function serializeWorldState() {
+    var shell = {};
+    SHELL_SEGMENTS.forEach(function (seg) {
+      if (seg.tier > 0 || seg.breached ||
+          seg.hp < shellMaxHp(seg))
+        shell[seg.id] = [seg.tier, Math.round(seg.hp),
+          seg.breached ? 1 : 0];
+    });
+    return {
+      shell: shell,
+      demolished: DEMOLISHABLES.filter(function (d) {
+        return d.demolished;
+      }).map(function (d) { return d.id; })
+    };
+  }
+  function serializeWorldStateForSave() {
+    if (COOP && COOP.mode === "guest" && WORLD_STATE.stashTaken)
+      return WORLD_STATE.ownStash || { shell: {}, demolished: [] };
+    return serializeWorldState();
+  }
+  function applyWorldState(data) {
+    if (!data || typeof data !== "object") return;
+    var shell = data.shell && typeof data.shell === "object"
+      ? data.shell : {};
+    SHELL_SEGMENTS.forEach(function (seg) {
+      var sv = shell[seg.id];
+      var tier = 0, hp = null, breached = false;
+      if (Array.isArray(sv)) {
+        tier = Math.max(0, Math.min(2, Math.floor(Number(sv[0])) || 0));
+        hp = Number(sv[1]);
+        breached = !!sv[2];
+      }
+      var changed = seg.tier !== tier || seg.breached !== breached;
+      seg.tier = tier;
+      seg.hp = isFinite(hp)
+        ? Math.max(0, Math.min(shellMaxHp(seg), hp))
+        : shellMaxHp(seg);
+      if (breached && seg.hp > 0) seg.hp = 0;
+      if (!breached && seg.hp <= 0) seg.hp = Math.round(shellMaxHp(seg) * 0.25);
+      if (changed) setShellBreached(seg, breached);
+      else refreshShellSegmentVisual(seg);
+    });
+    var gone = {};
+    (Array.isArray(data.demolished) ? data.demolished : [])
+      .forEach(function (id) { gone[id] = true; });
+    DEMOLISHABLES.forEach(function (d) {
+      if (gone[d.id] && !d.demolished) applyDemolish(d);
+    });
+    mmStaticDirty = true;
+  }
+  function worldTouch() {
+    WORLD_STATE.rev++;
+    mmStaticDirty = true;
+    saveGameSoon();
+  }
+  function coopApplyWorldState(data) {
+    if (!WORLD_STATE.stashTaken) {
+      WORLD_STATE.ownStash = serializeWorldState();
+      WORLD_STATE.stashTaken = true;
+    }
+    applyWorldState(data);
+  }
+  function worldRestoreOwnAfterCoop() {
+    if (!WORLD_STATE.stashTaken) return;
+    var stash = WORLD_STATE.ownStash;
+    WORLD_STATE.stashTaken = false;
+    WORLD_STATE.ownStash = null;
+    /* demolished pieces can't un-demolish in-session; shell state
+       restores exactly, and the next load rebuilds furniture from
+       the guest's own saved world state */
+    if (stash) applyWorldState(stash);
+  }
+
+  /* ---------- interact prompts ---------- */
+  function phase16InteractOptions(options) {
+    if (BUILD_MODE.on || drivingCar) return;
+    var seg = nearestShellSegment(3.6);
+    if (seg) options.push({
+      kind: "shellMenu", seg: seg,
+      dist: Math.hypot(seg.x - P.x, seg.z - P.z) + 1.2,
+      btn: seg.breached ? "BREACH" : "REINFORCE",
+      cue: "<b>E / " + (seg.breached ? "BREACH" : "REINFORCE") +
+        "</b> — " + seg.label + " (" + BASE_TIER_NAMES[seg.tier] +
+        ", " + Math.round(seg.hp) + "/" + shellMaxHp(seg) + " HP)",
+      enabled: true
+    });
+    var dem = nearestDemolishable(3.4);
+    if (dem) options.push({
+      kind: "demolishMenu", entry: dem,
+      dist: Math.hypot(dem.x - P.x, dem.z - P.z) + 0.6,
+      btn: "DEMOLISH",
+      cue: "<b>E / DEMOLISH</b> — " + dem.label +
+        " (" + demolishYieldLabel(dem) + ")",
+      enabled: true
+    });
+    VACANT_LOTS.forEach(function (lot) {
+      var signD = Math.hypot(lot.signX - P.x, lot.signZ - P.z);
+      var inside = lotAt(P.x, P.z) === lot;
+      if (signD > 4.2 && !inside) return;
+      var st = lotStatus(lot);
+      options.push({
+        kind: "lotMenu", lot: lot,
+        dist: Math.min(signD, inside ? 2.6 : 99) + 0.9,
+        btn: "LOT",
+        cue: "<b>E / LOT</b> — " + lot.name + ": " +
+          (BASE.claimed && BASE.lot === lot.id ? "your homestead"
+            : st.cleared ? "CLEAR — claimable"
+            : "clear " + lotBlockersLabel(st)),
+        enabled: true
+      });
+    });
+  }
+
+  /* Phase 16 restore: shell tiers/breaches + demolished pieces,
+     applied once every registry exists (no yields granted) */
+  if (savedWorldState) applyWorldState(savedWorldState);
+  applyMinimapSize(minimapSizeIdx);
 
   /* ---------------- decluttered UI: dock + one menu panel ----------------
      Building a campfire/workbench lives in the gear (Settings)
@@ -18986,6 +20385,10 @@
     if (menuState.kind === "base" || menuState.kind === "piece" ||
         menuState.kind === "bed")
       return baseMenuDef(menuState.kind, menuState.ref);
+    if (menuState.kind === "shell") return shellMenuDef(menuState.ref);
+    if (menuState.kind === "demolish")
+      return demolishMenuDef(menuState.ref);
+    if (menuState.kind === "lot") return lotMenuDef(menuState.ref);
     if (menuState.kind === "bench") {
       var benchItems = [
         { label: "Planks ×" + (hasPerk("handy") ? 3 : 2),
@@ -19373,6 +20776,8 @@
         : "";
     return [menuState.kind, invSignature(), G.rawFood, nearSig,
       (typeof BASE !== "undefined" && BASE) ? BASE.rev : 0,
+      (typeof WORLD_STATE !== "undefined" && WORLD_STATE)
+        ? WORLD_STATE.rev : 0,
       (typeof BUILD_MODE !== "undefined" && BUILD_MODE.on) ? 1 : 0,
       workbench.present ? 1 : 0, fuelBucket,
       fire ? fire.x + "," + fire.z : "",
@@ -19516,6 +20921,26 @@
       closeMenu();
       return;
     }
+    if (menuState.kind === "shell" &&
+        (!menuState.ref || !BASE.claimed ||
+         BASE.building !== menuState.ref.building ||
+         Math.hypot(menuState.ref.x - P.x,
+           menuState.ref.z - P.z) > 30)) {
+      closeMenu(); return;
+    }
+    if (menuState.kind === "demolish" &&
+        (!menuState.ref || menuState.ref.demolished ||
+         Math.hypot(menuState.ref.x - P.x,
+           menuState.ref.z - P.z) > 30)) {
+      closeMenu(); return;
+    }
+    if (menuState.kind === "lot" &&
+        (!menuState.ref ||
+         (lotAt(P.x, P.z) !== menuState.ref &&
+          Math.hypot(menuState.ref.signX - P.x,
+            menuState.ref.signZ - P.z) > 12))) {
+      closeMenu(); return;
+    }
     if (menuState.confirm &&
         performance.now() - menuState.confirmAt > 3500) {
       menuState.confirm = null;
@@ -19549,6 +20974,7 @@
   var newGameBtnEl = document.getElementById("newGameBtn");
   var qualityBtnEl = document.getElementById("qualityBtn");
   var ambienceBtnEl = document.getElementById("ambienceBtn");
+  var minimapBtnEl = document.getElementById("minimapBtn");
   var perfStatsEl = document.getElementById("perfStats");
   function renderQuality() {
     if (!qualityBtnEl) return;
@@ -19596,12 +21022,16 @@
         ? "Base building<small>on foot only</small>"
         : (typeof BASE !== "undefined" && BASE && BASE.claimed)
           ? "Base building — " + BASE_PIECES.length + " pieces<small>" +
-            (BASE.building ? BASE.building + " · " : "") +
+            (BASE.building ? BASE.building + " · snap onto the house, " +
+              "REINFORCE shell, DEMOLISH furniture · " :
+             BASE.lot && lotById(BASE.lot)
+               ? lotById(BASE.lot).name + " · " : "") +
             "ghost preview · rotate · upgrade wood → reinforced → " +
             "scrap-armor · bed, doghouse, home post</small>"
           : "Base building — claim a home<small>claim flag 4 planks + " +
-            "2 cloth, inside a house or on open ground · then walls, " +
-            "doors, floors, stairs, roof, fence · Builder Lv" +
+            "2 cloth, inside a house or a cleared vacant lot " +
+            "(Pine Meadow / Harlow / North) · then walls, doors, " +
+            "floors, stairs, roof, fence · Builder Lv" +
             builderLevel() + "</small>";
     }
     if (ambienceBtnEl) ambienceBtnEl.innerHTML =
@@ -19664,6 +21094,16 @@
       ? "Ambience " + ambienceName(G.ambVol).toLowerCase() +
         " — wind, birds, crickets after dark"
       : "Ambience off");
+    saveGame();
+  }, { scroll: true });
+  if (minimapBtnEl) bindAction(minimapBtnEl, function () {
+    ensureAudio();
+    applyMinimapSize((minimapSizeIdx + 1) % MINIMAP_SIZES.length);
+    tone(620, 780, 0.06, "sine", 0.04);
+    toast(isPhone
+      ? "Minimap size saved for desktop — phones keep the compact map"
+      : "Minimap: " + MINIMAP_SIZES[minimapSizeIdx].name +
+        " (" + MINIMAP_SIZES[minimapSizeIdx].px + "px)");
     saveGame();
   }, { scroll: true });
   bindAction(qualityBtnEl, function () {
@@ -20088,13 +21528,21 @@
       var basePound = (!poundTarget && !doorPound &&
           typeof baseZombiePoundTarget === "function")
         ? baseZombiePoundTarget(z, tx2, tz2, chasing || attracted) : null;
-      z.pounding = !!poundTarget || !!doorPound || !!basePound;
+      var shellPound = (!poundTarget && !doorPound && !basePound &&
+          typeof shellZombiePoundTarget === "function")
+        ? shellZombiePoundTarget(z, tx2, tz2, chasing || attracted) : null;
+      z.pounding = !!poundTarget || !!doorPound || !!basePound ||
+        !!shellPound;
       if (doorPound && !poundTarget) {
         z.angle = angleLerp(z.angle, Math.atan2(doorPound.x - z.x, doorPound.z - z.z), Math.min(1, dt * 6));
         z.poundT -= dt;
         if (z.poundT <= 0) {
           z.poundT = z.kind === "brute" ? 1.3 : z.kind === "runner" ? 0.8 : 1.05;
           z.lunge = 1;
+          if (doorPound.shellSegment && BASE.claimed &&
+              BASE.building === doorPound.building.name)
+            damageShellSegment(doorPound.shellSegment,
+              zdef.barricadeDmg, true);
           if (dist < 16) tone(z.kind === "brute" ? 52 : 76, 40, 0.18, "square", 0.1);
           if (elapsed - G.barricadeToastAt > 8) {
             G.barricadeToastAt = elapsed;
@@ -20131,6 +21579,22 @@
               basePieceDef(basePound.type).name.toLowerCase() + " (" +
               Math.max(0, Math.round(basePound.hp)) + "/" + basePound.maxHp +
               " HP) — repair it after!");
+          }
+        }
+      } else if (shellPound) {
+        z.angle = angleLerp(z.angle, Math.atan2(shellPound.x - z.x, shellPound.z - z.z), Math.min(1, dt * 6));
+        z.poundT -= dt;
+        if (z.poundT <= 0) {
+          z.poundT = z.kind === "brute" ? 1.3 : z.kind === "runner" ? 0.8 : 1.05;
+          z.lunge = 1;
+          if (dist < 18) tone(z.kind === "brute" ? 52 : 76, 40, 0.18, "square", 0.1);
+          damageShellSegment(shellPound, zdef.barricadeDmg, true);
+          if (!shellPound.breached && elapsed - BASE.poundToastAt > 9) {
+            BASE.poundToastAt = elapsed;
+            toast((z.kind === "brute" ? "A brute is smashing your " : "They're pounding your ") +
+              shellPound.label.toLowerCase() + " (" +
+              Math.max(0, Math.round(shellPound.hp)) + "/" +
+              shellMaxHp(shellPound) + " HP) — reinforce it after!");
           }
         }
       } else if (chasing && tgt.car &&
@@ -22005,6 +23469,15 @@
       snap.baseRaid = { active: !!BASE.raidActive,
                         left: BASE.raidLeft, total: BASE.raidTotal };
     }
+    /* Phase 16 world state: shell tiers/breaches + demolished
+       furniture/lot clearables, on change + heartbeat */
+    if (typeof WORLD_STATE !== "undefined" &&
+        (WORLD_STATE.rev !== WORLD_STATE.snapRev ||
+         elapsed - (WORLD_STATE.snapAt || -99) > 4)) {
+      WORLD_STATE.snapRev = WORLD_STATE.rev;
+      WORLD_STATE.snapAt = elapsed;
+      snap.world = serializeWorldState();
+    }
     return snap;
   }
 
@@ -22199,6 +23672,8 @@
     if (Array.isArray(snap.npcs)) coopApplyNPCs(snap.npcs);
     if ("base" in snap && typeof coopApplyBase === "function")
       coopApplyBase(snap.base, snap.baseRaid);
+    if (snap.world && typeof coopApplyWorldState === "function")
+      coopApplyWorldState(snap.world);
     /* campfires reconcile */
     if (Array.isArray(snap.fires)) {
       var matched = [];
@@ -23152,6 +24627,8 @@
     /* your own base was stashed while you visited the host's */
     if (typeof baseRestoreOwnAfterCoop === "function")
       baseRestoreOwnAfterCoop();
+    if (typeof worldRestoreOwnAfterCoop === "function")
+      worldRestoreOwnAfterCoop();
     coopSetStatus(statusHtml ||
       "Solo — host a room or join one with a 6-letter code. Up to 4 survivors.");
     if (!statusHtml) coopSetDiag(coopWebviewHint().trim());
@@ -23511,6 +24988,19 @@
     dismantleBasePiece: dismantleBasePiece, toggleBaseDoor: toggleBaseDoor,
     claimBaseAt: claimBaseAt, clearBase: clearBase,
     serializeBase: serializeBase, restoreBase: restoreBase,
+    SHELL_SEGMENTS: SHELL_SEGMENTS, DEMOLISHABLES: DEMOLISHABLES,
+    VACANT_LOTS: VACANT_LOTS, WORLD_STATE: WORLD_STATE,
+    lotAt: lotAt, lotStatus: lotStatus, claimLot: claimLot,
+    shellSegmentById: shellSegmentById, shellMaxHp: shellMaxHp,
+    upgradeShellSegment: upgradeShellSegment,
+    repairShellSegment: repairShellSegment,
+    damageShellSegment: damageShellSegment,
+    demolishableById: demolishableById, demolishEntry: demolishEntry,
+    serializeWorldState: serializeWorldState,
+    applyWorldState: applyWorldState,
+    applyMinimapSize: applyMinimapSize,
+    getMinimapSizeIdx: function () { return minimapSizeIdx; },
+    MINIMAP_SIZES: MINIMAP_SIZES, drawMinimap: drawMinimap,
     sleepAtBed: sleepAtBed, startBaseRaid: startBaseRaid,
     baseRaidSize: baseRaidSize, builderLevel: builderLevel,
     playerGroundY: playerGroundY, baseGroundYAt: baseGroundYAt,
